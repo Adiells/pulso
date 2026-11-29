@@ -19,6 +19,7 @@ dev = ["pytest>=7"]
 
 [project.scripts]
 watch = "watchctl.cli:main"
+watchd = "watchctl.daemon:main"
 
 [tool.setuptools.packages.find]
 include = ["watchctl*", "watchface*"]

@@ -1,0 +1,14 @@
+[Unit]
+Description=WearPro c63C2 smartwatch BLE & Pomodoro daemon
+After=bluetooth.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -m watchctl.daemon
+WorkingDirectory=/home/adiel/Projects/teste_watch
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
