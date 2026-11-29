@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "teste-watch"
+version = "0.1.0"
+description = "Control and customise a WearPro c63C2 (Realtek RTL8762) smartwatch over BLE"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+    # Already provided system-wide on Manjaro; pure-wheel friendly.
+    "Pillow>=10",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+watch = "watchctl.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["watchctl*", "watchface*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,16 @@
+# Python caches / build artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/
+dist/
+build/
+.ruff_cache/
+
+# Capture and log files
+*.btsnoop
+*.log
+
+# Temporary preview artifacts
+preview_out/
