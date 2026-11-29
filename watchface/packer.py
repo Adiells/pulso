@@ -1007,6 +1007,9 @@ def pack_watchface_image(
 ) -> bytes:
     """Pack elements into a complete Realtek 1024B header + ``AA BB CC DD`` image."""
     payload = pack_watchface_payload(elements)
+    rem = len(payload) % 4
+    if rem:
+        payload += b"\x00" * (4 - rem)
     header = build_realtek_header(
         payload,
         ic_type=ic_type,
