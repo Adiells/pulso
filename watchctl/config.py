@@ -113,9 +113,11 @@ def _match(items: tuple, ref: str):  # type: ignore[type-arg]
 
 DTS_SERVICE_UUID = "000001ff-3c17-d293-8e48-14fe2e4da212"
 
-DTS_WRITE_UUID = "0000ff02-3c17-d293-8e48-14fe2e4da212"  # write
-DTS_NOTIFY_UUID = "0000ff03-3c17-d293-8e48-14fe2e4da212"  # notify
-DTS_RW_UUID = "0000ff04-3c17-d293-8e48-14fe2e4da212"  # read / write
+# Verified on live hardware: while the parent service 01ff uses Realtek's
+# vendor 128-bit base, its characteristics use the Bluetooth SIG 16-bit base.
+DTS_WRITE_UUID = "0000ff02-0000-1000-8000-00805f9b34fb"  # write (request only)
+DTS_NOTIFY_UUID = "0000ff03-0000-1000-8000-00805f9b34fb"  # notify
+DTS_RW_UUID = "0000ff04-0000-1000-8000-00805f9b34fb"  # read / write
 
 DTS_WRITE_SHORT = "ff02"
 DTS_NOTIFY_SHORT = "ff03"
@@ -130,7 +132,7 @@ DTS_SERVICE = GattService(
             uuid=DTS_WRITE_UUID,
             short=DTS_WRITE_SHORT,
             name="DTS write",
-            properties=("write", "write-without-response"),
+            properties=("write",),
         ),
         GattCharacteristic(
             uuid=DTS_NOTIFY_UUID,
@@ -148,28 +150,44 @@ DTS_SERVICE = GattService(
 )
 
 # ---------------------------------------------------------------------------
-# Fast transfer auxiliary service (bulk data / watch-face upload)
+# WearPro command & fast transfer service (c1a0: primary 0x55 0x20 / 0x30 pipe)
 # ---------------------------------------------------------------------------
 
 FAST_TRANSFER_SERVICE_UUID = "c3e6c1a0-e966-1000-8000-be99c223df6a"
 
+FAST_TRANSFER_WRITE_UUID = "c3e6c1a1-e966-1000-8000-be99c223df6a"
+FAST_TRANSFER_NOTIFY_UUID = "c3e6c1a2-e966-1000-8000-be99c223df6a"
+FAST_TRANSFER_NOTIFY2_UUID = "c3e6c1a3-e966-1000-8000-be99c223df6a"
+
 FAST_TRANSFER_CHAR_UUIDS = (
-    "c3e6c1a1-e966-1000-8000-be99c223df6a",
-    "c3e6c1a2-e966-1000-8000-be99c223df6a",
-    "c3e6c1a3-e966-1000-8000-be99c223df6a",
+    FAST_TRANSFER_WRITE_UUID,
+    FAST_TRANSFER_NOTIFY_UUID,
+    FAST_TRANSFER_NOTIFY2_UUID,
 )
 
 FAST_TRANSFER_SERVICE = GattService(
     uuid=FAST_TRANSFER_SERVICE_UUID,
     short=short_uuid(FAST_TRANSFER_SERVICE_UUID),
     name="Fast transfer",
-    characteristics=tuple(
+    characteristics=(
         GattCharacteristic(
-            uuid=uuid,
-            short=short_uuid(uuid),
-            name=f"Fast transfer {short_uuid(uuid)}",
-        )
-        for uuid in FAST_TRANSFER_CHAR_UUIDS
+            uuid=FAST_TRANSFER_WRITE_UUID,
+            short="c1a1",
+            name="Fast transfer c1a1",
+            properties=("write-without-response",),
+        ),
+        GattCharacteristic(
+            uuid=FAST_TRANSFER_NOTIFY_UUID,
+            short="c1a2",
+            name="Fast transfer c1a2",
+            properties=("notify",),
+        ),
+        GattCharacteristic(
+            uuid=FAST_TRANSFER_NOTIFY2_UUID,
+            short="c1a3",
+            name="Fast transfer c1a3",
+            properties=("notify",),
+        ),
     ),
 )
 
@@ -179,14 +197,14 @@ FAST_TRANSFER_SERVICE = GattService(
 
 OTA_SERVICE_UUID = "0000d0ff-3c17-d293-8e48-14fe2e4da212"
 
+# Verified on live hardware: ffd6/ffd7 do not exist on c63C2, and all OTA
+# characteristics use the Bluetooth SIG 16-bit base UUID.
 OTA_CHAR_SHORTS = (
     "ffd1",
     "ffd2",
     "ffd3",
     "ffd4",
     "ffd5",
-    "ffd6",
-    "ffd7",
     "ffd8",
     "ffe0",
     "fff1",
@@ -194,15 +212,29 @@ OTA_CHAR_SHORTS = (
     "fff3",
 )
 
+_OTA_CHAR_PROPERTIES: dict[str, tuple[str, ...]] = {
+    "ffd1": ("write-without-response",),
+    "ffd2": ("read",),
+    "ffd3": ("read",),
+    "ffd4": ("read",),
+    "ffd5": ("read",),
+    "ffd8": ("write-without-response",),
+    "ffe0": ("read",),
+    "fff1": ("read",),
+    "fff2": ("write",),
+    "fff3": ("read",),
+}
+
 OTA_SERVICE = GattService(
     uuid=OTA_SERVICE_UUID,
     short=short_uuid(OTA_SERVICE_UUID),
     name="Realtek OTA",
     characteristics=tuple(
         GattCharacteristic(
-            uuid=f"0000{short}-3c17-d293-8e48-14fe2e4da212",
+            uuid=f"0000{short}-0000-1000-8000-00805f9b34fb",
             short=short,
             name=f"OTA {short}",
+            properties=_OTA_CHAR_PROPERTIES[short],
         )
         for short in OTA_CHAR_SHORTS
     ),
@@ -219,15 +251,20 @@ DFU_SERVICE = GattService(
     short=short_uuid(DFU_SERVICE_UUID),
     name="Realtek DFU",
     characteristics=(
+        # Note: in Realtek DFU mode, 6387 carries bulk image chunks
+        # (write-without-response) and 6487 carries control opcodes/ACKs
+        # (write + notify). Existing names are preserved for compatibility.
         GattCharacteristic(
             uuid="00006387-3c17-d293-8e48-14fe2e4da212",
             short="6387",
             name="DFU control",
+            properties=("write-without-response",),
         ),
         GattCharacteristic(
             uuid="00006487-3c17-d293-8e48-14fe2e4da212",
             short="6487",
             name="DFU data",
+            properties=("write", "notify"),
         ),
     ),
 )
@@ -273,11 +310,13 @@ WERUN_SERVICE = GattService(
             uuid="0000fea1-0000-1000-8000-00805f9b34fb",
             short="fea1",
             name="WeRun control",
+            properties=("read", "notify"),
         ),
         GattCharacteristic(
             uuid="0000fec9-0000-1000-8000-00805f9b34fb",
             short="fec9",
             name="WeRun data",
+            properties=("read",),
         ),
     ),
 )

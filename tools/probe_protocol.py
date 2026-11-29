@@ -71,8 +71,12 @@ FORBIDDEN_WRITE_CHAR_SHORTS = frozenset(
 MIN_WRITE_PACE_S = 0.30
 DEFAULT_WRITE_PACE_S = 0.45
 
+# Primary WearPro command channel (verified via btsnoop_hci.log)
+WEARPRO_TX_SHORT = "c1a1"
+WEARPRO_RX_SHORT = "c1a2"
+
 # Default notification characteristics to monitor.
-DEFAULT_NOTIFY_SHORTS = ("ff03", "c1a2", "c1a3", "2a19")
+DEFAULT_NOTIFY_SHORTS = ("c1a2", "c1a3", "ff03", "2a19")
 
 # Safe read-only inspection targets during `dump`.
 SAFE_DUMP_READ_SHORTS = (
@@ -170,72 +174,171 @@ def build_realtek_l1_frame(l2_payload: bytes, seq: int = 1, crc_fn: Callable[[by
     )
 
 
-# ---------------------------------------------------------------------------
-# WearPro frame builders
-# ---------------------------------------------------------------------------
+def crc8_wearpro(l2_payload: bytes) -> int:
+    """WearPro ``c1a1``/``c1a2`` CRC-8 (poly=0x1D reflected=0xB8, init=0xFF, xorout=0x00).
 
-
-def build_wearpro_frame(cmd: int, payload: bytes = b"", direction: int = 0x80) -> bytes:
-    """Build standard WearPro / DT NO.1 ``0xAB`` frame.
-
-    Layout: ``AB <len_hi> <len_lo> FF <cmd> <direction> <payload...>``
-    where ``len`` is the byte count from ``0xFF`` through the end of payload.
+    Verified against 137/137 TX and RX frames in Android WearPro btsnoop capture.
     """
-    body = bytes([0xFF, cmd & 0xFF, direction & 0xFF]) + payload
-    length = len(body)
-    return bytes([0xAB, (length >> 8) & 0xFF, length & 0xFF]) + body
+    crc = 0xFF
+    for b in l2_payload:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xB8 if (crc & 1) else (crc >> 1)
+    return crc & 0xFF
 
 
-def build_find_watch_frame(enable: bool = True) -> bytes:
-    return build_wearpro_frame(0x71, bytes([0x01 if enable else 0x00]))
+# ---------------------------------------------------------------------------
+# Verified WearPro c1a1/c1a2 frame builders & parser (0x55 0x20 / 0x55 0x30)
+# ---------------------------------------------------------------------------
 
 
-def build_time_sync_frame(dt: datetime.datetime | None = None) -> bytes:
-    now = dt or datetime.datetime.now()
-    payload = bytes([
-        0x00,
-        (now.year >> 8) & 0xFF,
-        now.year & 0xFF,
+def build_c1a1_frame(
+    cmd_group: int,
+    subcmd: int,
+    value: bytes = b"",
+    seq: int = 1,
+    direction: int = 0x20,
+    version: int = 0x00,
+) -> bytes:
+    """Build a verified WearPro ``c1a1`` (``0x55 0x20``) command frame.
+
+    Layout:
+        - ``[0]``     ``0x55`` magic
+        - ``[1]``     ``0x20`` TX (App -> Watch) / ``0x30`` RX (Watch -> App)
+        - ``[2..3]``  ``l2_len`` (uint16 BE) = ``5 + len(value)``
+        - ``[4..5]``  ``0x00, crc8_wearpro(l2_payload)``
+        - ``[6..7]``  ``seq`` (uint16 BE)
+        - ``[8]``     ``cmd_group``
+        - ``[9]``     ``version`` (``0x00``)
+        - ``[10]``    ``subcmd``
+        - ``[11..12]`` ``val_len`` (uint16 BE)
+        - ``[13..]``  ``value``
+    """
+    l2 = (
+        bytes([cmd_group & 0xFF, version & 0xFF, subcmd & 0xFF])
+        + len(value).to_bytes(2, "big")
+        + value
+    )
+    crc = crc8_wearpro(l2)
+    l1 = (
+        bytes([0x55, direction & 0xFF])
+        + len(l2).to_bytes(2, "big")
+        + bytes([0x00, crc])
+        + (seq & 0xFFFF).to_bytes(2, "big")
+    )
+    return l1 + l2
+
+
+def parse_c1a2_frame(data: bytes) -> dict[str, Any] | None:
+    """Decode a ``0x55 0x30`` (or ``0x55 0x20``) WearPro frame and validate CRC-8."""
+    if len(data) < 13 or data[0] != 0x55:
+        return None
+    direction = data[1]
+    l2_len = int.from_bytes(data[2:4], "big")
+    if len(data) != 8 + l2_len:
+        return None
+    cksum = int.from_bytes(data[4:6], "big")
+    seq = int.from_bytes(data[6:8], "big")
+    l2 = data[8:]
+    calc_crc = crc8_wearpro(l2)
+    cmd_group = l2[0]
+    version = l2[1]
+    subcmd = l2[2]
+    val_len = int.from_bytes(l2[3:5], "big")
+    value = l2[5:]
+    return {
+        "direction": direction,
+        "seq": seq,
+        "crc_ok": cksum == calc_crc,
+        "crc_rx": cksum,
+        "crc_calc": calc_crc,
+        "cmd_group": cmd_group,
+        "version": version,
+        "subcmd": subcmd,
+        "val_len": val_len,
+        "value": value,
+    }
+
+
+def build_handshake_frame(seq: int = 1) -> bytes:
+    """Build WearPro handshake / firmware info query (``01/12`` -> ``01/13``)."""
+    return build_c1a1_frame(0x01, 0x12, b"", seq=seq)
+
+
+def build_battery_query_frame(seq: int = 1) -> bytes:
+    """Build WearPro battery query (``04/40`` -> ``<pct:u8> <charging:u8>``)."""
+    return build_c1a1_frame(0x04, 0x40, b"", seq=seq)
+
+
+def build_find_watch_frame(seq: int = 1) -> bytes:
+    """Build WearPro Find Watch trigger (``05/50``, empty payload)."""
+    return build_c1a1_frame(0x05, 0x50, b"", seq=seq)
+
+
+def build_time_sync_frame(
+    dt: datetime.datetime | None = None,
+    seq: int = 1,
+    fmt_12h: bool = False,
+) -> bytes:
+    """Build WearPro time sync frame (``02/20``, 10-byte value).
+
+    Value: ``<YY> <MM> <DD> <HH> <mm> <SS> <fmt> <tz_sign> <tz_h> <tz_m>``
+    where ``YY = year - 2000``, ``fmt = 0x00`` (24h) / ``0x01`` (12h),
+    ``tz_sign = 0x00`` (UTC+) / ``0x01`` (UTC-).
+    """
+    now = dt if dt is not None else datetime.datetime.now().astimezone()
+    if now.tzinfo is None:
+        now = now.astimezone()
+    offset = now.utcoffset() or datetime.timedelta(0)
+    total_minutes = int(offset.total_seconds() // 60)
+    tz_sign = 0x01 if total_minutes < 0 else 0x00
+    abs_min = abs(total_minutes)
+    tz_h, tz_m = divmod(abs_min, 60)
+    value = bytes([
+        (now.year - 2000) & 0xFF,
         now.month & 0xFF,
         now.day & 0xFF,
         now.hour & 0xFF,
         now.minute & 0xFF,
         now.second & 0xFF,
+        0x01 if fmt_12h else 0x00,
+        tz_sign,
+        tz_h & 0xFF,
+        tz_m & 0xFF,
     ])
-    return build_wearpro_frame(0x93, payload)
+    return build_c1a1_frame(0x02, 0x20, value, seq=seq)
 
 
 def build_notify_frame(
     title: str,
     message: str,
-    msg_type: int = 0x03,
-    sub_flag: int = 0x02,
-    max_bytes: int = 128,
+    app_type: int = 0x07,
+    seq: int = 1,
+    max_chars: int = 67,
 ) -> bytes:
-    text = f"{title}: {message}" if title and message else (title or message)
-    encoded = text.encode("utf-8")[:max_bytes]
-    payload = bytes([msg_type & 0xFF, sub_flag & 0xFF]) + encoded
-    return build_wearpro_frame(0x72, payload)
+    """Build WearPro push notification frame (``06/60``, ``<app_type> + UTF-16LE``)."""
+    text = f"{title} : {message}" if title and message else (title or message)
+    if len(text) > max_chars:
+        text = text[: max_chars - 3] + "..."
+    encoded = text.encode("utf-16le")
+    value = bytes([app_type & 0xFF]) + encoded
+    return build_c1a1_frame(0x06, 0x60, value, seq=seq)
 
 
-def chunk_wearpro_frame(frame: bytes, att_payload_mtu: int = 20) -> list[bytes]:
-    """Split a WearPro ``0xAB`` frame across BLE ATT packets if larger than MTU.
+# Legacy 0xAB builder retained for reference / raw fallback
+def build_wearpro_frame(cmd: int, payload: bytes = b"", direction: int = 0x80) -> bytes:
+    """Build legacy ``0xAB`` WearPro/DT78 frame (not used by c63C2)."""
+    body = bytes([0xFF, cmd & 0xFF, direction & 0xFF]) + payload
+    length = len(body)
+    return bytes([0xAB, (length >> 8) & 0xFF, length & 0xFF]) + body
 
-    WearPro multi-packet continuation packets are prefixed with a 1-byte
-    sequence number ``0x00, 0x01, ...``.
-    """
+
+def chunk_wearpro_frame(frame: bytes, att_payload_mtu: int = 244) -> list[bytes]:
+    """Split a frame if larger than ATT payload MTU (c63C2 negotiates MTU=247 -> 244B)."""
     mtu = max(20, att_payload_mtu)
     if len(frame) <= mtu:
         return [frame]
-    chunks = [frame[:mtu]]
-    rest = frame[mtu:]
-    seq = 0
-    while rest:
-        take = mtu - 1
-        chunks.append(bytes([seq & 0xFF]) + rest[:take])
-        rest = rest[take:]
-        seq += 1
-    return chunks
+    return [frame[i : i + mtu] for i in range(0, len(frame), mtu)]
 
 
 # ---------------------------------------------------------------------------
@@ -829,15 +932,57 @@ def cmd_dump(client: BlueZWatchClient, args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_battery(client: BlueZWatchClient, _args: argparse.Namespace) -> int:
+def _format_c1a2_decode(data: bytes) -> str:
+    parsed = parse_c1a2_frame(data)
+    if not parsed:
+        return ""
+    grp = parsed["cmd_group"]
+    sub = parsed["subcmd"]
+    val: bytes = parsed["value"]
+    crc_tag = "CRC=OK" if parsed["crc_ok"] else f"CRC=BAD(rx=0x{parsed['crc_rx']:02x},calc=0x{parsed['crc_calc']:02x})"
+    detail = ""
+    if grp == 0x01 and sub == 0x13 and len(val) >= 7:
+        detail = f" fw={val[0]}.{val[1]}.{val[2]} flags=0x{int.from_bytes(val[3:5],'little'):04x} id=0x{int.from_bytes(val[5:7],'little'):04x}"
+    elif grp == 0x04 and sub == 0x40 and len(val) >= 2:
+        detail = f" battery={val[0]}% charging={val[1]}"
+    elif grp == 0x02 and sub == 0x20 and len(val) >= 1:
+        detail = f" time_sync_status=0x{val[0]:02x}"
+    elif grp == 0x05 and sub == 0x50:
+        detail = " find_watch_ack"
+    elif grp == 0x06 and sub == 0x60:
+        detail = " notify_ack"
+    return f"  [seq=0x{parsed['seq']:04x} cmd={grp:02x}/{sub:02x} vlen={parsed['val_len']} {crc_tag}{detail}]"
+
+
+def cmd_battery(client: BlueZWatchClient, args: argparse.Namespace) -> int:
     client.connect()
-    raw = client.read_characteristic("2a19")
-    if not raw:
-        print("Battery characteristic 2a19 returned empty payload.")
-        return 1
-    pct = raw[0]
-    print(f"Battery (2a19): {pct}% (raw: {fmt_hex(raw)})")
-    return 0
+    rc = 0
+    if not args.c1a1_only:
+        raw = client.read_characteristic("2a19")
+        if raw:
+            print(f"Battery (SIG 2a19): {raw[0]}% (raw: {fmt_hex(raw)})")
+        else:
+            print("Battery characteristic 2a19 returned empty payload.")
+            rc = 1
+    if not args.sig_only:
+        client.start_notifications((WEARPRO_RX_SHORT,))
+        client.pump_events(0.3)
+        frame = build_battery_query_frame(seq=1)
+        rec = _send_and_collect(
+            client,
+            "battery (04/40)",
+            WEARPRO_TX_SHORT,
+            frame,
+            wait_s=args.wait,
+            write_type="command",
+            use_wearpro_chunking=False,
+        )
+        for rx in rec.get("rx", []):
+            parsed = parse_c1a2_frame(bytes.fromhex(rx["hex"].replace(" ", "")))
+            if parsed and parsed["cmd_group"] == 0x04 and parsed["subcmd"] == 0x40 and len(parsed["value"]) >= 2:
+                pct, charging = parsed["value"][0], parsed["value"][1]
+                print(f"Battery (c1a1 04/40): {pct}% (charging={bool(charging)}, raw_status=0x{charging:02x})")
+    return rc
 
 
 def cmd_alert(client: BlueZWatchClient, args: argparse.Namespace) -> int:
@@ -926,9 +1071,10 @@ def _send_and_collect(
     else:
         for ev in events:
             latency_ms = (ev.timestamp - t_tx) * 1000.0
+            decoded = _format_c1a2_decode(ev.data)
             print(
                 f"[{ev.wall_time}] RX {ev.char_short} (+{latency_ms:6.1f}ms, {len(ev.data):2d}B): "
-                f"{fmt_hex(ev.data)}  |{fmt_ascii(ev.data)}|",
+                f"{fmt_hex(ev.data)}  |{fmt_ascii(ev.data)}|{decoded}",
                 flush=True,
             )
             rx_records.append({
@@ -951,108 +1097,47 @@ def _send_and_collect(
 def cmd_probe_wearpro(client: BlueZWatchClient, args: argparse.Namespace) -> int:
     client.connect()
 
-    # Subscribe to all candidate notification channels
+    # Subscribe to c1a2 (primary WearPro RX) and any extra notify channels
     notify_list = list(DEFAULT_NOTIFY_SHORTS)
     if args.extra_notify:
         notify_list.extend(args.extra_notify.split(","))
     subscribed = client.start_notifications(notify_list)
     print(f"Subscribed notify channels: {subscribed}", flush=True)
 
-    # Settle briefly and check for any unsolicited notifications after subscribe
-    client.pump_events(0.8)
+    client.pump_events(0.5)
     unsolicited = client.drain_events()
     for ev in unsolicited:
         print(
             f"[{ev.wall_time}] RX (unsolicited) {ev.char_short} ({len(ev.data):2d}B): "
-            f"{fmt_hex(ev.data)}  |{fmt_ascii(ev.data)}|",
+            f"{fmt_hex(ev.data)}  |{fmt_ascii(ev.data)}|{_format_c1a2_decode(ev.data)}",
             flush=True,
         )
 
-    ff02 = client.resolve_char(DTS_WRITE_SHORT)
-    if ff02:
-        print(f"DTS write char ff02: flags={ff02.flags}, mtu={ff02.mtu}", flush=True)
+    c1a1 = client.resolve_char(WEARPRO_TX_SHORT)
+    if c1a1:
+        print(f"WearPro TX char c1a1: flags={c1a1.flags}, mtu={c1a1.mtu}", flush=True)
 
-    now = datetime.datetime.now()
+    now = datetime.datetime.now().astimezone()
     wait_s = args.wait
+    seq = 1
 
-    # Stage 1: Standard WearPro 0xAB frames on ff02
-    probes: list[tuple[str, str, bytes, str | None]] = [
-        # Safe read/query commands first
-        ("wearpro_0x91_info_0", DTS_WRITE_SHORT, build_wearpro_frame(0x91, b""), None),
-        ("wearpro_0x91_info_1", DTS_WRITE_SHORT, build_wearpro_frame(0x91, b"\x01"), None),
-        ("wearpro_0x92_version_0", DTS_WRITE_SHORT, build_wearpro_frame(0x92, b""), None),
-        ("wearpro_0x92_version_1", DTS_WRITE_SHORT, build_wearpro_frame(0x92, b"\x01"), None),
-        ("wearpro_0x23_devinfo", DTS_WRITE_SHORT, build_wearpro_frame(0x23, b""), None),
-        ("wearpro_0x23_devinfo_00", DTS_WRITE_SHORT, build_wearpro_frame(0x23, b"\x00"), None),
-        ("wearpro_0x31_query", DTS_WRITE_SHORT, build_wearpro_frame(0x31, b""), None),
-        ("wearpro_0x32_query", DTS_WRITE_SHORT, build_wearpro_frame(0x32, b""), None),
-        ("wearpro_0x04_query", DTS_WRITE_SHORT, build_wearpro_frame(0x04, b""), None),
-        # Functional non-destructive WearPro commands
-        ("wearpro_0x93_time_sync", DTS_WRITE_SHORT, build_time_sync_frame(now), None),
-        ("wearpro_0x71_find_on", DTS_WRITE_SHORT, build_find_watch_frame(True), None),
-        ("wearpro_0x71_find_off", DTS_WRITE_SHORT, build_find_watch_frame(False), None),
-        ("wearpro_0x72_notify_sms", DTS_WRITE_SHORT, build_notify_frame("Linux", "OK", msg_type=0x03), None),
+    # Verified WearPro c1a1/c1a2 (0x55 0x20 / 0x55 0x30) non-destructive probes
+    probes: list[tuple[str, str, bytes, str]] = [
+        ("c1a1_01_12_handshake", WEARPRO_TX_SHORT, build_handshake_frame(seq=seq), "command"),
+        ("c1a1_04_40_battery", WEARPRO_TX_SHORT, build_battery_query_frame(seq=seq + 1), "command"),
+        ("c1a1_02_2e_settings", WEARPRO_TX_SHORT, build_c1a1_frame(0x02, 0x2E, b"", seq=seq + 2), "command"),
+        ("c1a1_02_20_time_sync", WEARPRO_TX_SHORT, build_time_sync_frame(now, seq=seq + 3), "command"),
+        ("c1a1_05_50_find_watch", WEARPRO_TX_SHORT, build_find_watch_frame(seq=seq + 4), "command"),
+        ("c1a1_06_60_notify", WEARPRO_TX_SHORT, build_notify_frame("Linux", "OK", app_type=0x07, seq=seq + 5), "command"),
     ]
 
     results: list[dict[str, Any]] = []
-    any_ab_reply = False
-
-    print("\n=== Stage 1: WearPro 0xAB Probes on ff02 ===", flush=True)
+    print("\n=== Verified WearPro 0x55 0x20 Probes on c1a1 ===", flush=True)
     for label, char_ref, frame, wtype in probes:
-        rec = _send_and_collect(client, label, char_ref, frame, wait_s=wait_s, write_type=wtype)
+        rec = _send_and_collect(
+            client, label, char_ref, frame, wait_s=wait_s, write_type=wtype, use_wearpro_chunking=False
+        )
         results.append(rec)
-        if rec.get("rx"):
-            any_ab_reply = True
-
-    # If ff02 supports both write and write-without-response and we got no reply with default,
-    # try write-with-response ("request") on a safe info query and time sync.
-    if not any_ab_reply and ff02 and "write" in ff02.flags and "write-without-response" in ff02.flags:
-        print("\n=== Stage 1b: Retry WearPro 0xAB with write-with-response (request) ===", flush=True)
-        for label, frame in (
-            ("wearpro_0x92_req", build_wearpro_frame(0x92, b"")),
-            ("wearpro_0x93_time_req", build_time_sync_frame(now)),
-            ("wearpro_0x71_find_req", build_find_watch_frame(True)),
-        ):
-            rec = _send_and_collect(
-                client, label, DTS_WRITE_SHORT, frame, wait_s=wait_s, write_type="request"
-            )
-            results.append(rec)
-            if rec.get("rx"):
-                any_ab_reply = True
-
-    # Stage 2: Alternative framings if 0xAB produced no RX replies on ff03/c1a2
-    if not any_ab_reply or args.include_alt:
-        print("\n=== Stage 2: Alternative Framing Probes (non-destructive) ===", flush=True)
-        l2_ver = bytes([0x02, 0x00, 0x04, 0x00, 0x00])
-        l2_batt = bytes([0x02, 0x00, 0x21, 0x00, 0x00])
-        alt_probes: list[tuple[str, str, bytes]] = [
-            # Alternative WearPro length convention (len excludes 0xFF) & direction 0x00
-            ("alt_ab_len_excl_ff_92", DTS_WRITE_SHORT, bytes([0xAB, 0x00, 0x02, 0xFF, 0x92, 0x80])),
-            ("alt_ab_len_excl_ff_71", DTS_WRITE_SHORT, bytes([0xAB, 0x00, 0x03, 0xFF, 0x71, 0x80, 0x01])),
-            ("alt_ab_dir00_92", DTS_WRITE_SHORT, build_wearpro_frame(0x92, b"", direction=0x00)),
-            # Realtek BWPS L1/L2 framing (CCITT-FALSE and ARC CRC-16)
-            ("alt_rtk_l1_ccitt_ver", DTS_WRITE_SHORT, build_realtek_l1_frame(l2_ver, seq=1, crc_fn=crc16_ccitt_false)),
-            ("alt_rtk_l1_arc_batt", DTS_WRITE_SHORT, build_realtek_l1_frame(l2_batt, seq=2, crc_fn=crc16_arc)),
-            # 0x5A Realtek / FunDo / FitCloudPro style info queries (read-only)
-            ("alt_5a_info_01", DTS_WRITE_SHORT, bytes([0x5A, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])),
-            ("alt_5a_ver_02", DTS_WRITE_SHORT, bytes([0x5A, 0x02, 0x00, 0x01, 0x00, 0x00])),
-            # Other common read-only query framings (MoYoung/DaFit, FunDo)
-            ("alt_fe_info", DTS_WRITE_SHORT, bytes([0xFE, 0xEA, 0x10, 0x05, 0x00])),
-            ("alt_cd_info", DTS_WRITE_SHORT, bytes([0xCD, 0x00, 0x05, 0x12, 0x01, 0x01, 0x00, 0x01])),
-        ]
-        # Safe c1a1 query only if c1a1 is writable and NOT forbidden
-        c1a1 = client.resolve_char("c1a1")
-        if c1a1 and ("write" in c1a1.flags or "write-without-response" in c1a1.flags):
-            alt_probes.append(("alt_c1a1_ab_92", "c1a1", build_wearpro_frame(0x92, b"")))
-            alt_probes.append(("alt_c1a1_ab_71", "c1a1", build_find_watch_frame(True)))
-            alt_probes.append(("alt_c1a1_5a_01", "c1a1", bytes([0x5A, 0x01, 0x00, 0x00])))
-            alt_probes.append(("alt_c1a1_rtk_l1", "c1a1", build_realtek_l1_frame(l2_ver, seq=1, crc_fn=crc16_ccitt_false)))
-
-        for label, char_ref, frame in alt_probes:
-            rec = _send_and_collect(
-                client, label, char_ref, frame, wait_s=wait_s, use_wearpro_chunking=False
-            )
-            results.append(rec)
 
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(results, indent=2), encoding="utf-8")
@@ -1067,39 +1152,53 @@ def cmd_probe_wearpro(client: BlueZWatchClient, args: argparse.Namespace) -> int
 
 def cmd_sync_time(client: BlueZWatchClient, args: argparse.Namespace) -> int:
     client.connect()
-    client.start_notifications(DEFAULT_NOTIFY_SHORTS)
+    client.start_notifications((WEARPRO_RX_SHORT,))
     client.pump_events(0.3)
-    dt = datetime.datetime.fromisoformat(args.iso) if args.iso else datetime.datetime.now()
-    frame = build_time_sync_frame(dt)
+    dt = datetime.datetime.fromisoformat(args.iso) if args.iso else datetime.datetime.now().astimezone()
+    frame = build_time_sync_frame(dt, seq=args.seq, fmt_12h=args.fmt_12h)
     _send_and_collect(
-        client, f"sync-time ({dt.isoformat(timespec='seconds')})", DTS_WRITE_SHORT, frame, wait_s=args.wait
+        client,
+        f"sync-time ({dt.isoformat(timespec='seconds')})",
+        WEARPRO_TX_SHORT,
+        frame,
+        wait_s=args.wait,
+        write_type="command",
+        use_wearpro_chunking=False,
     )
     return 0
 
 
 def cmd_notify(client: BlueZWatchClient, args: argparse.Namespace) -> int:
     client.connect()
-    client.start_notifications(DEFAULT_NOTIFY_SHORTS)
+    client.start_notifications((WEARPRO_RX_SHORT,))
     client.pump_events(0.3)
-    msg_type = int(args.type, 0)
-    frame = build_notify_frame(args.title, args.message, msg_type=msg_type)
+    app_type = int(args.type, 0)
+    frame = build_notify_frame(args.title, args.message, app_type=app_type, seq=args.seq)
     _send_and_collect(
         client,
-        f"notify (type=0x{msg_type:02x})",
-        DTS_WRITE_SHORT,
+        f"notify (app_type=0x{app_type:02x})",
+        WEARPRO_TX_SHORT,
         frame,
         wait_s=args.wait,
+        write_type="command",
+        use_wearpro_chunking=False,
     )
     return 0
 
 
 def cmd_find(client: BlueZWatchClient, args: argparse.Namespace) -> int:
     client.connect()
-    client.start_notifications(DEFAULT_NOTIFY_SHORTS)
+    client.start_notifications((WEARPRO_RX_SHORT,))
     client.pump_events(0.3)
-    frame = build_find_watch_frame(not args.off)
+    frame = build_find_watch_frame(seq=args.seq)
     _send_and_collect(
-        client, f"find ({'off' if args.off else 'on'})", DTS_WRITE_SHORT, frame, wait_s=args.wait
+        client,
+        "find (05/50)",
+        WEARPRO_TX_SHORT,
+        frame,
+        wait_s=args.wait,
+        write_type="command",
+        use_wearpro_chunking=False,
     )
     return 0
 
@@ -1151,7 +1250,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp_dump.add_argument("--all-readable", action="store_true", help="Read every characteristic with 'read' flag")
     sp_dump.set_defaults(func=cmd_dump)
 
-    sp_batt = sub.add_parser("battery", help="Read battery percentage from 2a19")
+    sp_batt = sub.add_parser("battery", help="Read battery from SIG 2a19 and c1a1 04/40")
+    sp_batt.add_argument("--sig-only", action="store_true", help="Only read SIG 2a19")
+    sp_batt.add_argument("--c1a1-only", action="store_true", help="Only query WearPro c1a1 04/40")
+    sp_batt.add_argument("--wait", type=float, default=1.5, help="Seconds to wait for c1a2 RX")
     sp_batt.set_defaults(func=cmd_battery)
 
     sp_alert = sub.add_parser("alert", help="Write Immediate Alert (2a06) to test vibration")
@@ -1162,31 +1264,33 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp_listen = sub.add_parser("listen", help="Subscribe and hex-dump notifications")
     sp_listen.add_argument("--duration", type=float, default=15.0, help="Seconds to listen (0 = until Ctrl+C)")
-    sp_listen.add_argument("--chars", default="", help="Comma-separated characteristic short UUIDs (default: ff03,c1a2,c1a3,2a19)")
+    sp_listen.add_argument("--chars", default="", help="Comma-separated characteristic short UUIDs (default: c1a2,c1a3,ff03,2a19)")
     sp_listen.set_defaults(func=cmd_listen)
 
-    sp_probe = sub.add_parser("probe-wearpro", help="Send non-destructive WearPro candidate frames and log RX")
+    sp_probe = sub.add_parser("probe-wearpro", help="Send verified WearPro c1a1 0x55 0x20 frames and log RX")
     sp_probe.add_argument("--wait", type=float, default=1.2, help="Seconds to wait for RX after each frame")
-    sp_probe.add_argument("--include-alt", action="store_true", help="Run alternative framing probes even if 0xAB responds")
     sp_probe.add_argument("--extra-notify", default="", help="Extra comma-separated notify short UUIDs")
     sp_probe.add_argument("--json-out", default="", help="Optional path to save JSON TX/RX transcript")
     sp_probe.set_defaults(func=cmd_probe_wearpro)
 
-    sp_time = sub.add_parser("sync-time", help="Send WearPro time sync frame (cmd=0x93)")
-    sp_time.add_argument("--iso", default="", help="Optional ISO datetime (default: local now)")
-    sp_time.add_argument("--wait", type=float, default=1.5, help="Seconds to wait for RX")
+    sp_time = sub.add_parser("sync-time", help="Send verified WearPro c1a1 time sync (02/20)")
+    sp_time.add_argument("--iso", default="", help="Optional ISO datetime (default: local now with timezone)")
+    sp_time.add_argument("--fmt-12h", action="store_true", help="Use 12-hour clock flag (default: 24-hour)")
+    sp_time.add_argument("--seq", type=int, default=1, help="Sequence counter (default: 1)")
+    sp_time.add_argument("--wait", type=float, default=1.5, help="Seconds to wait for c1a2 RX")
     sp_time.set_defaults(func=cmd_sync_time)
 
-    sp_notif = sub.add_parser("notify", help="Send WearPro notification frame (cmd=0x72)")
+    sp_notif = sub.add_parser("notify", help="Send verified WearPro c1a1 push notification (06/60, UTF-16LE)")
     sp_notif.add_argument("title", help="Notification title")
     sp_notif.add_argument("message", help="Notification message body")
-    sp_notif.add_argument("--type", default="0x03", help="Message type byte (default: 0x03 SMS)")
-    sp_notif.add_argument("--wait", type=float, default=1.5, help="Seconds to wait for RX")
+    sp_notif.add_argument("--type", default="0x07", help="App type byte (default: 0x07 WhatsApp)")
+    sp_notif.add_argument("--seq", type=int, default=1, help="Sequence counter (default: 1)")
+    sp_notif.add_argument("--wait", type=float, default=1.5, help="Seconds to wait for c1a2 RX")
     sp_notif.set_defaults(func=cmd_notify)
 
-    sp_find = sub.add_parser("find", help="Send WearPro Find Watch frame (cmd=0x71)")
-    sp_find.add_argument("--off", action="store_true", help="Send payload 0x00 (stop) instead of 0x01")
-    sp_find.add_argument("--wait", type=float, default=1.5, help="Seconds to wait for RX")
+    sp_find = sub.add_parser("find", help="Send verified WearPro c1a1 Find Watch command (05/50)")
+    sp_find.add_argument("--seq", type=int, default=1, help="Sequence counter (default: 1)")
+    sp_find.add_argument("--wait", type=float, default=1.5, help="Seconds to wait for c1a2 RX")
     sp_find.set_defaults(func=cmd_find)
 
     sp_raw = sub.add_parser("raw", help="Send raw hex bytes to a safe (non-OTA/DFU) characteristic")
