@@ -9,7 +9,7 @@ import httpx
 from PIL import Image
 
 from watchface.packer import ALLOWED_IC_TYPE, ALLOWED_IMAGE_ID, validate_package
-from watchgui.ai_designer import AIDesignerError, GeminiWatchfaceDesigner
+from watchgui.ai_designer import AIDesignerError, DEFAULT_BLUEPRINT_MODEL, GeminiWatchfaceDesigner
 from watchgui.design_gallery import BUILTIN_PRESETS, DesignGallery
 from watchgui.dfu_worker import DFUWorker
 from watchgui.secrets_store import SecretStore
@@ -79,16 +79,17 @@ class WatchguiV2Tests(unittest.TestCase):
         def handler(request):
             request_seen["url"] = str(request.url)
             request_seen["headers"] = request.headers
-            return httpx.Response(403, request=request, text=key)
+            return httpx.Response(403, request=request, json={"error": {"status": "PERMISSION_DENIED", "message": key}})
 
         client = httpx.Client(transport=httpx.MockTransport(handler))
         designer = GeminiWatchfaceDesigner(client=client)
         with self.assertRaises(AIDesignerError) as caught:
-            designer._post("gemini-2.5-flash", key, [{"role": "user", "parts": [{"text": "test"}]}])
+            designer._post(DEFAULT_BLUEPRINT_MODEL, key, [{"role": "user", "parts": [{"text": "test"}]}])
         self.assertIn("X-Goog-Api-Key", request_seen["headers"])
         self.assertEqual(request_seen["headers"]["X-Goog-Api-Key"], key)
         self.assertNotIn(key, request_seen["url"])
         self.assertNotIn(key, str(caught.exception))
+        self.assertIn("PERMISSION_DENIED", str(caught.exception))
         self.assertIsNone(caught.exception.__cause__)
         client.close()
 
@@ -98,7 +99,7 @@ class WatchguiV2Tests(unittest.TestCase):
 
         with self.assertRaises(AIDesignerError) as caught:
             GeminiWatchfaceDesigner(client=NoisyClient())._post(
-                "gemini-2.5-flash", key, []
+                DEFAULT_BLUEPRINT_MODEL, key, []
             )
         self.assertNotIn(key, str(caught.exception))
         self.assertIsNone(caught.exception.__cause__)

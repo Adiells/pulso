@@ -8,6 +8,10 @@ import httpx
 
 from watchgui.ai_designer import (
     AIDesignerError,
+    AVAILABLE_BLUEPRINT_MODELS,
+    AVAILABLE_IMAGE_MODELS,
+    DEFAULT_BLUEPRINT_MODEL,
+    DEFAULT_IMAGE_MODEL,
     GeminiWatchfaceDesigner,
     build_web_blueprint_prompt,
     build_web_image_prompt,
@@ -36,7 +40,7 @@ class SecretStoreTests(unittest.TestCase):
             self.assertTrue(store.has_gemini_api_key())
             self.assertEqual(store.get_gemini_api_key(), "secret-value")
             store.set_preferences({"blueprint_model": "model-x", "poll_interval_s": 9, "ignored": 1})
-            self.assertEqual(store.get_preferences(), {"blueprint_model": "model-x", "image_model": "gemini-2.5-flash-image", "poll_interval_s": 9})
+            self.assertEqual(store.get_preferences(), {"blueprint_model": "model-x", "image_model": DEFAULT_IMAGE_MODEL, "poll_interval_s": 9})
             store.clear_gemini_api_key()
             self.assertIsNone(store.get_gemini_api_key())
 
@@ -56,6 +60,12 @@ class PromptTests(unittest.TestCase):
         text = build_web_blueprint_prompt("A clean face")
         for phrase in ("240x284", "WatchfaceBlueprint", "2*w", "3*w", "5*w", "at most 14", "zero bounding-box overlap", "ONLY one raw valid JSON"):
             self.assertIn(phrase, text)
+        for phrase in ("schema_version", "hour_tens", "minute_units", "background", "shapes"):
+            self.assertIn(phrase, text)
+        self.assertEqual(DEFAULT_BLUEPRINT_MODEL, "gemini-3.5-flash-lite")
+        self.assertEqual(AVAILABLE_BLUEPRINT_MODELS, ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest", "gemini-pro-latest"))
+        self.assertEqual(DEFAULT_IMAGE_MODEL, "gemini-3.1-flash-image")
+        self.assertEqual(AVAILABLE_IMAGE_MODELS, ("gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image", "gemini-nano-banana-3", "gemini-2.5-flash-image"))
 
     def test_image_prompt_has_safe_zones_and_negative_constraints(self):
         text = build_web_image_prompt("A mountain night", widget_boxes=[("time", 10, 20, 30, 15)])
@@ -68,6 +78,32 @@ class GeminiTests(unittest.TestCase):
 
     def make_designer(self, handler):
         return GeminiWatchfaceDesigner(client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+    def test_api_key_validation_lists_models_without_key_in_url(self):
+        seen = {}
+        def handler(request):
+            seen["request"] = request
+            return httpx.Response(200, json={"models": []})
+        designer = self.make_designer(handler)
+        self.assertEqual(designer.test_api_key(self.KEY), (True, "API key is valid"))
+        request = seen["request"]
+        self.assertEqual(request.method, "GET")
+        self.assertEqual(request.url.path, "/v1beta/models")
+        self.assertEqual(request.url.params["pageSize"], "1")
+        self.assertEqual(request.headers["X-Goog-Api-Key"], self.KEY)
+        self.assertNotIn(self.KEY, str(request.url))
+
+    def test_api_key_validation_sanitizes_google_error(self):
+        for status, body, code in (
+            (400, {"error": {"status": "INVALID_ARGUMENT", "message": f"Invalid key {self.KEY}"}}, "INVALID_ARGUMENT"),
+            (403, {"error": {"status": "PERMISSION_DENIED", "message": "Denied"}}, "PERMISSION_DENIED"),
+        ):
+            designer = self.make_designer(lambda request, status=status, body=body: httpx.Response(status, json=body))
+            ok, message = designer.test_api_key(self.KEY)
+            self.assertFalse(ok)
+            self.assertIn(str(status), message)
+            self.assertIn(code, message)
+            self.assertNotIn(self.KEY, message)
 
     def test_generate_blueprint_success_and_repair(self):
         calls = []

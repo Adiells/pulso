@@ -9,16 +9,32 @@ import binascii
 from typing import Any, Callable
 
 import httpx
+from watchface.blueprint import BLUEPRINT_SCHEMA_DOC, ROLES, WatchfaceBlueprint, validate_blueprint
 
-DEFAULT_BLUEPRINT_MODEL = "gemini-2.5-flash"
-AVAILABLE_BLUEPRINT_MODELS = ("gemini-2.5-flash", "gemini-2.5-pro")
-DEFAULT_IMAGE_MODEL = "gemini-2.5-flash-image"
-AVAILABLE_IMAGE_MODELS = ("gemini-2.5-flash-image", "gemini-3.1-flash-image", "gemini-3-pro-image")
+DEFAULT_BLUEPRINT_MODEL = "gemini-3.5-flash-lite"
+AVAILABLE_BLUEPRINT_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest", "gemini-pro-latest")
+DEFAULT_IMAGE_MODEL = "gemini-3.1-flash-image"
+AVAILABLE_IMAGE_MODELS = ("gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image", "gemini-nano-banana-3", "gemini-2.5-flash-image")
 _ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+_MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"
 
 
 class AIDesignerError(RuntimeError):
     """A sanitized error from generation, parsing, or blueprint validation."""
+
+
+def _google_error_reason(response: httpx.Response, api_key: str) -> str:
+    try:
+        error = response.json().get("error", {})
+        if not isinstance(error, dict):
+            return ""
+        reason = error.get("status") or error.get("message") or ""
+        if not isinstance(reason, str):
+            return ""
+        reason = reason.replace(api_key, "[redacted]") if api_key else reason
+        return " ".join(reason.split())[:180]
+    except (ValueError, TypeError):
+        return ""
 
 
 def build_web_blueprint_prompt(user_idea: str, *, current_blueprint: dict | None = None, locale: str = "pt") -> str:
@@ -26,8 +42,9 @@ def build_web_blueprint_prompt(user_idea: str, *, current_blueprint: dict | None
     refine = "\nCurrent blueprint JSON:\n" + json.dumps(current_blueprint, ensure_ascii=False, indent=2) if current_blueprint is not None else ""
     return f"""You are designing a production-ready WearPro c63C2 smartwatch face. {task}
 Canvas is exactly 240x284 pixels (portrait). Return ONLY one raw valid JSON object, without Markdown fences or commentary.
-Use this exact WatchfaceBlueprint JSON schema: {{"width":240,"height":284,"locale":"{locale}","widgets":[{{"type":"time_hour|time_minute|time_second|date_day|date_month|weekday|battery|heart_rate|steps|image|text","x":0,"y":0,"w":1,"h":1}}]}}.
-Coordinates and sizes are integers in pixels. Use at most 14 widgets. Every widget must fit inside the canvas and widgets must have zero bounding-box overlap. Reserve space for live data; do not render text into image/background widgets. Bounding-box width multipliers: date_day and date_month each require 2*w; battery and heart_rate each require 3*w; steps requires 5*w, where w is the single digit glyph width. Check the full expanded bounds when positioning widgets. Keep the design legible on a 240x284 AMOLED display.
+Use the actual WatchfaceBlueprint schema below. Set schema_version to 1; include background, shapes, and widgets. Widget role must be one of: {", ".join(ROLES)}. Use locale \"{locale}\" on weekday widgets.
+{BLUEPRINT_SCHEMA_DOC}
+Coordinates and sizes are integers in pixels. Use at most 14 widgets. Every widget must fit inside the 240x284 canvas and widgets must have zero bounding-box overlap. Reserve space for live data. Digit width multipliers: day and month each require 2*w; battery and heart_rate each require 3*w; steps requires 5*w, where w is the single digit glyph width. Check full expanded bounds. Keep the design legible on a 240x284 AMOLED display.
 User idea: {user_idea.strip()}{refine}"""
 
 
@@ -57,6 +74,14 @@ def extract_json_object(text: str) -> dict:
 
 
 def _fallback_validate(bp: dict) -> list[str]:
+    widgets = bp.get("widgets") if isinstance(bp, dict) else None
+    if isinstance(bp, dict) and ("schema_version" in bp or isinstance(widgets, list) and any(isinstance(item, dict) and "role" in item for item in widgets)):
+        try:
+            return validate_blueprint(WatchfaceBlueprint.from_dict(bp))
+        except Exception:
+            return ["Blueprint validation failed"]
+    if not isinstance(bp, dict):
+        return ["Blueprint must be an object"]
     errors = []
     widgets = bp.get("widgets")
     if bp.get("width") != 240 or bp.get("height") != 284:
@@ -97,7 +122,9 @@ class GeminiWatchfaceDesigner:
             response.raise_for_status()
             return response.json()
         except httpx.HTTPStatusError as exc:
-            raise AIDesignerError(f"Gemini request failed (HTTP {exc.response.status_code})") from None
+            reason = _google_error_reason(exc.response, api_key)
+            suffix = f": {reason}" if reason else ""
+            raise AIDesignerError(f"Gemini request failed (HTTP {exc.response.status_code}{suffix})") from None
         except (httpx.HTTPError, ValueError):
             raise AIDesignerError("Gemini request failed") from None
         except Exception:
@@ -117,12 +144,25 @@ class GeminiWatchfaceDesigner:
         except (KeyError, IndexError, TypeError):
             raise AIDesignerError("Gemini returned no text content") from None
 
-    def test_api_key(self, api_key: str, model: str = DEFAULT_BLUEPRINT_MODEL) -> tuple[bool, str]:
+    def test_api_key(self, api_key: str, model: str | None = None) -> tuple[bool, str]:
+        del model  # Key validity is independent of the selected generation model.
+        client = self._client or httpx.Client(timeout=self._timeout)
+        own_client = self._client is None
         try:
-            self._post(model, api_key, [{"role": "user", "parts": [{"text": "Reply with OK."}]}], generation_config={"maxOutputTokens": 4})
+            response = client.get(_MODELS_ENDPOINT, headers={"X-Goog-Api-Key": api_key})
+            response.raise_for_status()
             return True, "API key is valid"
+        except httpx.HTTPStatusError as exc:
+            reason = _google_error_reason(exc.response, api_key)
+            suffix = f": {reason}" if reason else ""
+            return False, f"Gemini request failed (HTTP {exc.response.status_code}{suffix})"
         except AIDesignerError as exc:
             return False, str(exc)
+        except Exception:
+            return False, "Gemini request failed"
+        finally:
+            if own_client:
+                client.close()
 
     def _validated(self, initial: dict, api_key: str, model: str, validator: Callable[[dict], list[str]] | None) -> dict:
         check = validator or _fallback_validate

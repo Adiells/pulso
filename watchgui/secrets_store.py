@@ -7,6 +7,7 @@ import os
 import tempfile
 from pathlib import Path
 from typing import Any
+from watchgui.ai_designer import DEFAULT_BLUEPRINT_MODEL, DEFAULT_IMAGE_MODEL
 
 _SCHEMA_NAME = "org.testewatch.watchgui.gemini"
 _SERVICE = "watchgui"
@@ -133,7 +134,7 @@ class SecretStore:
         return self.get_gemini_api_key() is not None
 
     def get_preferences(self) -> dict[str, Any]:
-        defaults: dict[str, Any] = {"blueprint_model": "gemini-2.5-flash", "image_model": "gemini-2.5-flash-image", "poll_interval_s": 5}
+        defaults: dict[str, Any] = {"blueprint_model": DEFAULT_BLUEPRINT_MODEL, "image_model": DEFAULT_IMAGE_MODEL, "poll_interval_s": 5}
         try:
             stored = json.loads(self._prefs_path.read_text(encoding="utf-8"))
             if isinstance(stored, dict):
