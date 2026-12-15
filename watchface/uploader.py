@@ -1308,8 +1308,15 @@ class RealtekDFUUploader:
                 )
 
             # Step 17: Active Image & Reset (0x04) — ONLY after 0x03 returned 0x01!
+            # Realtek RTL8762D immediately resets on receiving 0x04 before
+            # sending an ATT Write Response (verified in btsnoop_hci.log and
+            # live BlueZ tests, where BlueZ may raise ATT error 0x0e / disconnect).
             act_cmd = build_activate_reset_cmd()
-            transport.write_char(CHAR_DFU_CONTROL, act_cmd, with_response=True)
+            act_note = ""
+            try:
+                transport.write_char(CHAR_DFU_CONTROL, act_cmd, with_response=True)
+            except Exception as exc:
+                act_note = f"device reset immediately on 0x04 ({exc})"
             writes += 1
             steps.append(
                 DFUPlanStep(
@@ -1319,6 +1326,7 @@ class RealtekDFUUploader:
                     op="write-request",
                     payload_hex=act_cmd.hex(),
                     executed=True,
+                    note=act_note,
                 )
             )
             if on_progress is not None:

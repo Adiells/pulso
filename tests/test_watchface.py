@@ -1061,6 +1061,30 @@ class TestRealtekDFUStateMachine(unittest.TestCase):
         self.assertEqual(res.transfer_log[-1].crc16, 0xA7CC)
         self.assertEqual(res.transfer_log[-1].end_offset, 0x011F9C)
 
+    def test_live_upload_tolerates_immediate_reset_disconnect_on_0x04(self) -> None:
+        pkg = _make_synthetic_package()
+        transport = MockDFUTransport()
+        orig_write = transport.write_char
+
+        def _write_with_reset_on_0x04(
+            char_short: str, data: bytes, *, with_response: bool
+        ) -> None:
+            if char_short == CHAR_DFU_CONTROL and data == b"\x04":
+                transport.writes.append((char_short, bytes(data), with_response))
+                raise RuntimeError("Operation failed with ATT error: 0x0e")
+            orig_write(char_short, data, with_response=with_response)
+
+        transport.write_char = _write_with_reset_on_0x04  # type: ignore[method-assign]
+        uploader = RealtekDFUUploader(transport=transport)
+        res = uploader.upload(
+            pkg,
+            aes_key=REALTEK_SDK_DEFAULT_OTA_KEY,
+            dry_run=False,
+            confirm_image_id=ALLOWED_IMAGE_ID,
+        )
+        self.assertTrue(res.activated)
+        self.assertIn("device reset immediately on 0x04", res.steps[-1].note)
+
 
 if __name__ == "__main__":
     unittest.main()
