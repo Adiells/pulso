@@ -14,12 +14,25 @@ directly:
   the preview for simulation sliders without recompiling the ``.bin``, and
   exports either artifact to disk.
 
+Wave 2 adds the declarative :class:`watchface.blueprint.WatchfaceBlueprint`
+pipeline on top of the same model:
+
+* :meth:`WatchfaceStudioModel.build_blueprint` — validates, compiles, audits and
+  renders a blueprint (``dict`` or :class:`WatchfaceBlueprint`) with its own LRU
+  cache keyed by canonical JSON + background-photo ``(mtime_ns, size)`` +
+  sample values.
+* :meth:`WatchfaceStudioModel.render_blueprint_preview_only` — re-composites a
+  ``240x284`` PNG from an already-compiled package (blinking colon simulation).
+* :meth:`WatchfaceStudioModel.render_thumbnail` — fast LANCZOS-downscaled PNG
+  thumbnails for the gallery grid.
+
 Safety notes (see ``AGENTS.md``):
 
 * Only ``image_id = 0x2799`` watchface-resource packages are ever produced.
   Compilation goes exclusively through the already-verified
-  :func:`watchface.packer.pack_watchface_image` allowlist, and every build is
-  re-audited with ``validate_package(pkg, raise_on_unsafe=True)``.
+  :func:`watchface.packer.pack_watchface_image` allowlist (``watchface.digital``,
+  ``watchface.dynamic`` and ``watchface.blueprint`` all funnel through it), and
+  every build is re-audited with ``validate_package(pkg, raise_on_unsafe=True)``.
 * 100% headless: no ``gi``/``Gtk``, no BlueZ, no Bluetooth, no hardware access.
 
 Typical UI usage::
@@ -35,6 +48,10 @@ Typical UI usage::
         result.package,
     )
 
+    # Wave 2 declarative blueprints (built-in gallery presets included):
+    bp_result = model.build_blueprint(BUILTIN_PRESETS["arch_digital"])
+    thumb = model.render_thumbnail(BUILTIN_PRESETS["arch_digital"], width=96, height=114)
+
 Nothing in this module touches Bluetooth or talks to hardware.
 """
 
@@ -43,12 +60,21 @@ from __future__ import annotations
 import calendar
 import hashlib
 import io
+import json
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
+from watchface.blueprint import (
+    BlueprintValidationError,
+    WatchfaceBlueprint,
+    compile_blueprint,
+    validate_blueprint,
+)
 from watchface.digital import (
     ACCENT_PALETTES,
     DigitalDashboardConfig,
@@ -61,6 +87,8 @@ from watchface.dynamic import (
 )
 from watchface.packer import (
     ELEM_PREVIEW,
+    PREVIEW_HEIGHT,
+    PREVIEW_WIDTH,
     REALTEK_HEADER_SIZE,
     WATCHFACE_MAGIC,
     InvalidPackageError,
@@ -75,6 +103,7 @@ __all__ = [
     "AVAILABLE_LOCALES",
     "AVAILABLE_STYLES",
     "DEFAULT_ACCENT",
+    "DEFAULT_BLUEPRINT_SAMPLE_DT",
     "DEFAULT_LOCALE",
     "DEFAULT_STYLE",
     "DEFAULT_TAG",
@@ -110,6 +139,10 @@ MAX_TAG_LENGTH = 6
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
+DEFAULT_BLUEPRINT_SAMPLE_DT = datetime(2026, 12, 15, 9, 5, 12)
+"""Default simulation timestamp for blueprint builds/previews (matches
+:func:`watchface.blueprint.compile_blueprint`)."""
+
 _LOCALE_ALIASES: dict[str, str] = {
     "pt": "pt",
     "pt-br": "pt",
@@ -123,6 +156,8 @@ _LOCALE_ALIASES: dict[str, str] = {
 
 _DEFAULT_IMAGE_CACHE_SIZE = 8
 _DEFAULT_PREVIEW_CACHE_SIZE = 32
+_DEFAULT_BLUEPRINT_CACHE_SIZE = 8
+_DEFAULT_THUMBNAIL_CACHE_SIZE = 32
 
 
 # ---------------------------------------------------------------------------
@@ -185,6 +220,78 @@ def _extract_preview_image(package: bytes) -> Any:
         if element.element_type == ELEM_PREVIEW:
             return rgb565_be_to_image(element.width, element.height, element.rgb565_be)
     raise InvalidPackageError("package has no 0x1B preview thumbnail element")
+
+
+def _blueprint_preview_image(package: bytes, composite: Any) -> Any:
+    """Return the packed ``0x1B`` preview, falling back to a downscaled composite.
+
+    Blueprint packages always carry an ``ELEM_PREVIEW`` sprite; the fallback only
+    guards against a hand-crafted package that omits it.
+    """
+    try:
+        return _extract_preview_image(package)
+    except InvalidPackageError:
+        return composite.convert("RGB").resize(
+            (PREVIEW_WIDTH, PREVIEW_HEIGHT), Image.Resampling.LANCZOS
+        )
+
+
+def _coerce_blueprint(blueprint: WatchfaceBlueprint | dict[str, Any]) -> WatchfaceBlueprint:
+    """Accept a :class:`WatchfaceBlueprint` or its ``dict`` form."""
+    if isinstance(blueprint, WatchfaceBlueprint):
+        return blueprint
+    if isinstance(blueprint, dict):
+        return WatchfaceBlueprint.from_dict(blueprint)
+    raise TypeError(
+        "blueprint must be a WatchfaceBlueprint or dict, "
+        f"got {type(blueprint).__name__}"
+    )
+
+
+def _canonical_blueprint_json(blueprint: WatchfaceBlueprint) -> str:
+    """Return the canonical (sorted-key) JSON used as the blueprint cache key."""
+    return json.dumps(blueprint.to_dict(), sort_keys=True)
+
+
+def _blueprint_image_stat(blueprint: WatchfaceBlueprint) -> tuple[int, int] | None:
+    """Return ``(mtime_ns, size)`` of ``background.image_path`` when it exists.
+
+    Editing/replacing the background photo on disk therefore invalidates the
+    blueprint build and thumbnail caches; a missing/blank path yields ``None``.
+    """
+    raw_path = blueprint.background.image_path
+    if not raw_path:
+        return None
+    try:
+        stat = Path(raw_path).expanduser().stat()
+    except OSError:
+        return None
+    return (int(stat.st_mtime_ns), int(stat.st_size))
+
+
+def _blueprint_locale(blueprint: WatchfaceBlueprint) -> str:
+    """Pick the locale of the first ``weekday`` widget (else the default)."""
+    for widget in blueprint.widgets:
+        if widget.role == "weekday":
+            locale = str(widget.locale).strip().lower()
+            if locale in AVAILABLE_LOCALES:
+                return locale
+    return DEFAULT_LOCALE
+
+
+def _blueprint_summary_line(name: str, audit: PackageAuditReport) -> str:
+    """Build the blueprint UI status line, prefixed with the blueprint name."""
+    if not audit.valid:
+        hash_status = "AUDIT FAILED"
+    elif audit.auth_hash_present:
+        hash_status = "SHA-256 OK"
+    else:
+        hash_status = "SHA-256 MISSING"
+    size_kb = audit.total_size / 1024.0
+    return (
+        f"{name} · 0x{audit.image_id:04X} · {size_kb:.1f} KB · "
+        f"{audit.buffer_count} buffers · {hash_status}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -288,7 +395,13 @@ class StudioConfig:
 
 @dataclass(frozen=True, slots=True)
 class StudioBuildResult:
-    """Immutable artifact returned by :meth:`WatchfaceStudioModel.build`."""
+    """Immutable artifact returned by :meth:`WatchfaceStudioModel.build`.
+
+    ``blueprint_name`` is only set by
+    :meth:`WatchfaceStudioModel.build_blueprint`; every field after
+    ``summary_line`` carries a default so existing positional construction keeps
+    working unchanged.
+    """
 
     config: StudioConfig
     package: bytes
@@ -299,6 +412,7 @@ class StudioBuildResult:
     size_bytes: int
     buffer_count: int
     summary_line: str
+    blueprint_name: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -314,6 +428,11 @@ class WatchfaceStudioModel:
     separately re-composites the ``240x284`` PNG from an existing package so the
     simulation sliders (hour/minute/battery/HR/steps) never trigger a ``.bin``
     recompile.
+
+    Wave 2 adds :meth:`build_blueprint` (cached by canonical blueprint JSON +
+    background-photo stat + sample values), :meth:`render_blueprint_preview_only`
+    (cached by package hash + samples) and :meth:`render_thumbnail` (cached by
+    blueprint hash + photo stat + requested size).
     """
 
     def __init__(
@@ -321,15 +440,32 @@ class WatchfaceStudioModel:
         *,
         cache_size: int = _DEFAULT_IMAGE_CACHE_SIZE,
         preview_cache_size: int = _DEFAULT_PREVIEW_CACHE_SIZE,
+        blueprint_cache_size: int = _DEFAULT_BLUEPRINT_CACHE_SIZE,
+        thumbnail_cache_size: int = _DEFAULT_THUMBNAIL_CACHE_SIZE,
     ) -> None:
         self._cache_size = max(1, int(cache_size))
         self._preview_cache_size = max(1, int(preview_cache_size))
+        self._blueprint_cache_size = max(1, int(blueprint_cache_size))
+        self._thumbnail_cache_size = max(1, int(thumbnail_cache_size))
         self._cache: OrderedDict[StudioConfig, StudioBuildResult] = OrderedDict()
         self._preview_cache: OrderedDict[tuple[StudioConfig, bytes], bytes] = OrderedDict()
+        # Blueprint builds are keyed by (canonical JSON, photo (mtime_ns, size),
+        # sample datetime, battery, hr, steps) so a slider move never recompiles
+        # the .bin while an edited blueprint or photo always does.
+        self._blueprint_cache: OrderedDict[tuple[Any, ...], StudioBuildResult] = OrderedDict()
+        # Blueprint previews are keyed by (sha256(package), dt, battery, hr, steps).
+        self._blueprint_preview_cache: OrderedDict[tuple[Any, ...], bytes] = OrderedDict()
+        self._thumbnail_cache: OrderedDict[tuple[Any, ...], bytes] = OrderedDict()
         self.cache_hits = 0
         self.cache_misses = 0
         self.preview_cache_hits = 0
         self.preview_cache_misses = 0
+        self.blueprint_cache_hits = 0
+        self.blueprint_cache_misses = 0
+        self.blueprint_preview_cache_hits = 0
+        self.blueprint_preview_cache_misses = 0
+        self.thumbnail_cache_hits = 0
+        self.thumbnail_cache_misses = 0
 
     # -- compilation -------------------------------------------------------
 
@@ -452,6 +588,231 @@ class WatchfaceStudioModel:
             self._preview_cache.popitem(last=False)
         return png
 
+    # -- declarative blueprints (Wave 2) -----------------------------------
+
+    def build_blueprint(
+        self,
+        blueprint: WatchfaceBlueprint | dict[str, Any],
+        *,
+        sample_dt: datetime | None = None,
+        sample_battery: int = 85,
+        sample_hr: int = 72,
+        sample_steps: int = 6420,
+    ) -> StudioBuildResult:
+        """Validate, compile, audit and render a declarative blueprint.
+
+        ``blueprint`` may be a :class:`watchface.blueprint.WatchfaceBlueprint`
+        or its ``dict`` form (converted through ``from_dict``). Invalid
+        blueprints raise
+        :class:`watchface.blueprint.BlueprintValidationError` before anything is
+        compiled, and every compiled package is re-audited with
+        ``validate_package(..., raise_on_unsafe=True)``.
+
+        Results are cached by canonical blueprint JSON **plus** the background
+        photo's ``(mtime_ns, size)`` **plus** the sample values, so editing the
+        design or the photo recompiles while a slider move only re-renders.
+        """
+        bp = _coerce_blueprint(blueprint)
+
+        errors = validate_blueprint(bp)
+        if errors:
+            # ``BlueprintValidationError`` joins the entries it receives, so the
+            # resulting ``str(exc)`` is exactly ``"; ".join(errors)``.
+            raise BlueprintValidationError(errors)
+
+        dt = sample_dt if sample_dt is not None else DEFAULT_BLUEPRINT_SAMPLE_DT
+        if not isinstance(dt, datetime):
+            raise TypeError(f"sample_dt must be a datetime, got {type(dt).__name__}")
+        battery = _clamp_int("sample_battery", sample_battery, 0, 100)
+        hr = _clamp_int("sample_hr", sample_hr, 0, 250)
+        steps = _clamp_int("sample_steps", sample_steps, 0, 99999)
+
+        key = (
+            _canonical_blueprint_json(bp),
+            _blueprint_image_stat(bp),
+            dt,
+            battery,
+            hr,
+            steps,
+        )
+        cached = self._blueprint_cache.get(key)
+        if cached is not None:
+            self.blueprint_cache_hits += 1
+            self._blueprint_cache.move_to_end(key)
+            return cached
+
+        self.blueprint_cache_misses += 1
+        result = self._compile_blueprint(bp, dt=dt, battery=battery, hr=hr, steps=steps)
+        self._blueprint_cache[key] = result
+        while len(self._blueprint_cache) > self._blueprint_cache_size:
+            self._blueprint_cache.popitem(last=False)
+        return result
+
+    def _compile_blueprint(
+        self,
+        blueprint: WatchfaceBlueprint,
+        *,
+        dt: datetime,
+        battery: int,
+        hr: int,
+        steps: int,
+    ) -> StudioBuildResult:
+        """Compile + audit + render one already-validated blueprint."""
+        package = compile_blueprint(
+            blueprint,
+            sample_dt=dt,
+            sample_battery=battery,
+            sample_hr=hr,
+            sample_steps=steps,
+        )
+        # Never bypass the anti-brick audit (strict 0x2799 / ic_type 0x09).
+        audit = validate_package(package, raise_on_unsafe=True)
+
+        composite = render_dynamic_composite(
+            package,
+            dt=dt,
+            hr=hr,
+            steps=steps,
+            battery_percent=battery,
+        )
+        composite_png = _png_bytes(composite)
+        preview_png = _png_bytes(_blueprint_preview_image(package, composite))
+
+        config = StudioConfig(
+            style=STYLE_DIGITAL,
+            accent=DEFAULT_ACCENT,
+            locale=_blueprint_locale(blueprint),
+            tag=sanitize_tag(blueprint.name),
+            sample_hour=dt.hour,
+            sample_minute=dt.minute,
+            sample_second=dt.second,
+            sample_day=dt.day,
+            sample_month=dt.month,
+            sample_weekday_year=dt.year,
+            sample_battery=battery,
+            sample_hr=hr,
+            sample_steps=steps,
+        )
+
+        return StudioBuildResult(
+            config=config,
+            package=package,
+            audit=audit,
+            composite_png=composite_png,
+            preview_png=preview_png,
+            element_count=int(audit.element_count or 0),
+            size_bytes=len(package),
+            buffer_count=audit.buffer_count,
+            summary_line=_blueprint_summary_line(blueprint.name, audit),
+            blueprint_name=blueprint.name,
+        )
+
+    def render_blueprint_preview_only(
+        self,
+        package: bytes,
+        *,
+        dt: datetime | None = None,
+        battery: int = 85,
+        hr: int = 72,
+        steps: int = 6420,
+        show_colon: bool | None = None,
+    ) -> bytes:
+        """Re-composite the ``240x284`` PNG from a compiled blueprint package.
+
+        The ``.bin`` is never recompiled: the package bytes are decoded and
+        re-rendered for the requested simulation values. ``show_colon`` nudges
+        the timestamp by one second when needed so ``dt.second`` parity matches
+        the ``ELEM_COLON_BLINK`` frame the UI wants (``0`` = lit, ``1`` =
+        blank). Results are cached by
+        ``(sha256(package), dt, battery, hr, steps)``.
+        """
+        pkg = bytes(package)
+        if not pkg:
+            raise ValueError("package must not be empty")
+
+        stamp = dt if dt is not None else DEFAULT_BLUEPRINT_SAMPLE_DT
+        if not isinstance(stamp, datetime):
+            raise TypeError(f"dt must be a datetime, got {type(stamp).__name__}")
+        if show_colon is not None:
+            wanted = 0 if show_colon else 1
+            if stamp.second % 2 != wanted:
+                # +1s always flips the parity (and rolls minutes/hours cleanly).
+                stamp = stamp + timedelta(seconds=1)
+
+        battery_value = _clamp_int("battery", battery, 0, 100)
+        hr_value = _clamp_int("hr", hr, 0, 250)
+        steps_value = _clamp_int("steps", steps, 0, 99999)
+
+        key = (
+            hashlib.sha256(pkg).digest(),
+            stamp,
+            battery_value,
+            hr_value,
+            steps_value,
+        )
+        cached = self._blueprint_preview_cache.get(key)
+        if cached is not None:
+            self.blueprint_preview_cache_hits += 1
+            self._blueprint_preview_cache.move_to_end(key)
+            return cached
+
+        self.blueprint_preview_cache_misses += 1
+        composite = render_dynamic_composite(
+            pkg,
+            dt=stamp,
+            hr=hr_value,
+            steps=steps_value,
+            battery_percent=battery_value,
+        )
+        png = _png_bytes(composite)
+        self._blueprint_preview_cache[key] = png
+        while len(self._blueprint_preview_cache) > self._preview_cache_size:
+            self._blueprint_preview_cache.popitem(last=False)
+        return png
+
+    def render_thumbnail(
+        self,
+        blueprint: WatchfaceBlueprint | dict[str, Any],
+        *,
+        width: int = 96,
+        height: int = 114,
+    ) -> bytes:
+        """Return a LANCZOS-downscaled PNG thumbnail of a blueprint composite.
+
+        Compilation reuses the blueprint build cache, and the downscaled PNG is
+        cached by ``(canonical blueprint hash, photo stat, width, height)`` so a
+        gallery grid can paint dozens of tiles without recompiling.
+        """
+        bp = _coerce_blueprint(blueprint)
+        target_w = max(1, int(width))
+        target_h = max(1, int(height))
+
+        canonical = _canonical_blueprint_json(bp)
+        key = (
+            hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+            _blueprint_image_stat(bp),
+            target_w,
+            target_h,
+        )
+        cached = self._thumbnail_cache.get(key)
+        if cached is not None:
+            self.thumbnail_cache_hits += 1
+            self._thumbnail_cache.move_to_end(key)
+            return cached
+
+        self.thumbnail_cache_misses += 1
+        composite_png = self.build_blueprint(bp).composite_png
+        with Image.open(io.BytesIO(composite_png)) as image:
+            thumb = image.convert("RGB").resize(
+                (target_w, target_h), Image.Resampling.LANCZOS
+            )
+            png = _png_bytes(thumb)
+
+        self._thumbnail_cache[key] = png
+        while len(self._thumbnail_cache) > self._thumbnail_cache_size:
+            self._thumbnail_cache.popitem(last=False)
+        return png
+
     # -- exports -----------------------------------------------------------
 
     @staticmethod
@@ -473,9 +834,12 @@ class WatchfaceStudioModel:
     # -- cache utilities ---------------------------------------------------
 
     def clear_cache(self) -> None:
-        """Drop every cached build and preview (counters are preserved)."""
+        """Drop every cached build, preview and thumbnail (counters are preserved)."""
         self._cache.clear()
         self._preview_cache.clear()
+        self._blueprint_cache.clear()
+        self._blueprint_preview_cache.clear()
+        self._thumbnail_cache.clear()
 
     def cache_info(self) -> dict[str, int]:
         """Expose cache counters for diagnostics and UI status lines."""
@@ -486,4 +850,13 @@ class WatchfaceStudioModel:
             "preview_cache_size": len(self._preview_cache),
             "preview_cache_hits": self.preview_cache_hits,
             "preview_cache_misses": self.preview_cache_misses,
+            "blueprint_cache_size": len(self._blueprint_cache),
+            "blueprint_cache_hits": self.blueprint_cache_hits,
+            "blueprint_cache_misses": self.blueprint_cache_misses,
+            "blueprint_preview_cache_size": len(self._blueprint_preview_cache),
+            "blueprint_preview_cache_hits": self.blueprint_preview_cache_hits,
+            "blueprint_preview_cache_misses": self.blueprint_preview_cache_misses,
+            "thumbnail_cache_size": len(self._thumbnail_cache),
+            "thumbnail_cache_hits": self.thumbnail_cache_hits,
+            "thumbnail_cache_misses": self.thumbnail_cache_misses,
         }

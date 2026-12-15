@@ -10,6 +10,9 @@ These tests never touch Bluetooth, BlueZ, GTK or hardware.
 from __future__ import annotations
 
 import io
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from dataclasses import FrozenInstanceError
@@ -18,6 +21,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
+from watchface.blueprint import BlueprintValidationError, WatchfaceBlueprint
 from watchface.digital import ACCENT_PALETTES
 from watchface.packer import (
     ALLOWED_IC_TYPE,
@@ -29,6 +33,7 @@ from watchface.packer import (
     ELEM_PREVIEW,
     ELEM_SECOND_TENS,
     ELEM_SECOND_UNITS,
+    ELEM_STATIC,
     MAX_PACKAGE_SIZE,
     MIN_PACKAGE_SIZE,
     PREVIEW_HEIGHT,
@@ -39,10 +44,17 @@ from watchface.packer import (
     compute_realtek_image_hash,
     unpack_watchface_payload,
 )
+from watchgui.design_gallery import (
+    BUILTIN_PRESET_ORDER,
+    BUILTIN_PRESETS,
+    get_builtin_preset,
+    make_photo_blueprint,
+)
 from watchgui.studio_model import (
     AVAILABLE_ACCENTS,
     AVAILABLE_LOCALES,
     AVAILABLE_STYLES,
+    DEFAULT_BLUEPRINT_SAMPLE_DT,
     DEFAULT_TAG,
     MAX_TAG_LENGTH,
     PNG_SIGNATURE,
@@ -58,12 +70,25 @@ from watchgui.studio_model import (
 _SHARED_MODEL = WatchfaceStudioModel()
 _RESULT_MEMO: dict[StudioConfig, StudioBuildResult] = {}
 
+# Blueprint builds are comparatively expensive, so memoize the five presets too.
+_BLUEPRINT_MODEL = WatchfaceStudioModel()
+_BLUEPRINT_MEMO: dict[str, StudioBuildResult] = {}
+
 
 def build_cached(config: StudioConfig) -> StudioBuildResult:
     """Build ``config`` once per test session and reuse the immutable result."""
     if config not in _RESULT_MEMO:
         _RESULT_MEMO[config] = _SHARED_MODEL.build(config)
     return _RESULT_MEMO[config]
+
+
+def build_blueprint_cached(slug: str) -> StudioBuildResult:
+    """Compile a built-in preset once per test session and reuse the result."""
+    if slug not in _BLUEPRINT_MEMO:
+        _BLUEPRINT_MEMO[slug] = _BLUEPRINT_MODEL.build_blueprint(
+            get_builtin_preset(slug)
+        )
+    return _BLUEPRINT_MEMO[slug]
 
 
 def decode_png(data: bytes) -> Image.Image:
@@ -114,6 +139,47 @@ class StudioModelAssertions(unittest.TestCase):
         self.assertRegex(
             result.summary_line,
             r"^0x2799 · \d+\.\d KB · \d+ buffers · SHA-256 OK$",
+        )
+
+    def assert_valid_blueprint_build(self, result: StudioBuildResult, name: str) -> None:
+        """Shared assertions for a compiled :class:`WatchfaceBlueprint` build."""
+        self.assertIsInstance(result, StudioBuildResult)
+        self.assertEqual(result.blueprint_name, name)
+
+        audit = result.audit
+        self.assertTrue(audit.valid, f"audit errors: {audit.errors}")
+        self.assertEqual(audit.warnings, ())
+        self.assertEqual(audit.ic_type, ALLOWED_IC_TYPE)
+        self.assertEqual(audit.image_id, ALLOWED_IMAGE_ID)
+        self.assertTrue(audit.auth_hash_present)
+        self.assertEqual(audit.auth_hash_hex, compute_realtek_image_hash(result.package).hex())
+
+        # Anti-brick package invariants from AGENTS.md
+        self.assertEqual(len(result.package) % 4, 0)
+        self.assertGreaterEqual(len(result.package), MIN_PACKAGE_SIZE)
+        self.assertLessEqual(len(result.package), MAX_PACKAGE_SIZE)
+        self.assertEqual(result.size_bytes, len(result.package))
+        self.assertEqual(result.buffer_count, audit.buffer_count)
+        self.assertGreater(result.buffer_count, 0)
+        self.assertGreater(result.element_count, 0)
+
+        # 240x284 composite PNG
+        self.assertTrue(result.composite_png.startswith(PNG_SIGNATURE))
+        composite = decode_png(result.composite_png)
+        self.assertEqual(composite.size, (WATCH_WIDTH, WATCH_HEIGHT))
+        self.assertEqual(composite.mode, "RGB")
+
+        # 168x200 packed 0x1B selector preview PNG
+        self.assertTrue(result.preview_png.startswith(PNG_SIGNATURE))
+        preview = decode_png(result.preview_png)
+        self.assertEqual(preview.size, (PREVIEW_WIDTH, PREVIEW_HEIGHT))
+        self.assertEqual(preview.mode, "RGB")
+
+        # Blueprint summary line: "<name> · 0x2799 · 47.0 KB · 24 buffers · SHA-256 OK"
+        self.assertIn(name, result.summary_line)
+        self.assertRegex(
+            result.summary_line,
+            r" · 0x2799 · \d+\.\d KB · \d+ buffers · SHA-256 OK$",
         )
 
 
@@ -496,6 +562,338 @@ class TestExports(StudioModelAssertions):
             self.assertEqual(
                 decode_png(png_path.read_bytes()).size, (PREVIEW_WIDTH, PREVIEW_HEIGHT)
             )
+
+
+class TestBlueprintBuilds(StudioModelAssertions):
+    """Wave 2 declarative ``WatchfaceBlueprint`` compilation."""
+
+    def test_all_builtin_presets_compile(self) -> None:
+        self.assertEqual(
+            BUILTIN_PRESET_ORDER,
+            ("arch_digital", "stacked_giant", "manjaro_tty", "ultra_minimal", "photo_hud"),
+        )
+        packages: dict[str, bytes] = {}
+        for slug in BUILTIN_PRESET_ORDER:
+            with self.subTest(preset=slug):
+                preset = get_builtin_preset(slug)
+                result = build_blueprint_cached(slug)
+                self.assert_valid_blueprint_build(result, preset["name"])
+
+                parsed = unpack_watchface_payload(result.package[REALTEK_HEADER_SIZE:])
+                types = [e.element_type for e in parsed.elements]
+                self.assertEqual(types[0], ELEM_STATIC)  # full-screen background
+                self.assertEqual(types[-1], ELEM_PREVIEW)
+                self.assertEqual(result.element_count, len(types))
+                self.assertEqual(result.config.style, STYLE_DIGITAL)
+                self.assertEqual(result.config.accent, "cyan")
+                packages[slug] = result.package
+
+        # Distinct designs must produce distinct binaries.
+        self.assertEqual(len(set(packages.values())), len(packages))
+
+    def test_accepts_blueprint_instance_and_dict(self) -> None:
+        model = WatchfaceStudioModel()
+        preset = get_builtin_preset("ultra_minimal")
+        from_dict = model.build_blueprint(preset)
+        from_obj = model.build_blueprint(WatchfaceBlueprint.from_dict(preset))
+        self.assertEqual(from_dict.package, from_obj.package)
+        self.assertEqual(from_dict.blueprint_name, from_obj.blueprint_name)
+        # Same canonical JSON + samples => second call is a cache hit.
+        self.assertEqual(model.cache_info()["blueprint_cache_hits"], 1)
+        self.assertEqual(model.cache_info()["blueprint_cache_misses"], 1)
+
+    def test_rejects_non_blueprint_input(self) -> None:
+        with self.assertRaises(TypeError):
+            WatchfaceStudioModel().build_blueprint("not a blueprint")  # type: ignore[arg-type]
+
+    def test_invalid_blueprint_raises(self) -> None:
+        model = WatchfaceStudioModel()
+
+        wrong_schema = get_builtin_preset("arch_digital")
+        wrong_schema["schema_version"] = 2
+        with self.assertRaises(BlueprintValidationError) as ctx:
+            model.build_blueprint(wrong_schema)
+        self.assertIn("schema_version must be 1", str(ctx.exception))
+
+        overlapping = get_builtin_preset("arch_digital")
+        overlapping["widgets"].append(
+            {
+                "role": "month",
+                "x": 20,
+                "y": 55,
+                "w": 9,
+                "h": 14,
+                "font_size": 12,
+                "font_weight": "bold",
+                "color": "#F4F8FF",
+                "outline_color": None,
+                "fill_color": None,
+                "colon_style": "square",
+                "locale": "pt",
+            }
+        )
+        with self.assertRaises(BlueprintValidationError) as ctx:
+            model.build_blueprint(overlapping)
+        self.assertIn("overlaps", str(ctx.exception))
+
+        bad_colour = get_builtin_preset("ultra_minimal")
+        bad_colour["background"]["color_top"] = "black"
+        with self.assertRaises(BlueprintValidationError) as ctx:
+            model.build_blueprint(bad_colour)
+        self.assertIn("must be #RRGGBB", str(ctx.exception))
+
+        # Nothing was compiled by any rejected attempt.
+        info = model.cache_info()
+        self.assertEqual(info["blueprint_cache_misses"], 0)
+        self.assertEqual(info["blueprint_cache_size"], 0)
+
+    def test_sample_values_flow_into_config_and_composite(self) -> None:
+        model = WatchfaceStudioModel()
+        preset = get_builtin_preset("arch_digital")
+        base = model.build_blueprint(preset)
+
+        dt = datetime(2026, 12, 15, 21, 47, 33)
+        custom = model.build_blueprint(
+            preset, sample_dt=dt, sample_battery=20, sample_hr=150, sample_steps=12345
+        )
+        self.assertEqual(custom.config.sample_datetime(), dt)
+        self.assertEqual(custom.config.sample_battery, 20)
+        self.assertEqual(custom.config.sample_hr, 150)
+        self.assertEqual(custom.config.sample_steps, 12345)
+        self.assertEqual(custom.config.tag, sanitize_tag(preset["name"]))
+        self.assertEqual(custom.config.locale, "pt")
+        self.assertIsNotNone(
+            ImageChops.difference(
+                decode_png(base.composite_png), decode_png(custom.composite_png)
+            ).getbbox(),
+            "different samples must change the composite pixels",
+        )
+
+        # sample_dt=None falls back to the documented default timestamp.
+        defaulted = model.build_blueprint(preset)
+        self.assertEqual(defaulted.config.sample_datetime(), DEFAULT_BLUEPRINT_SAMPLE_DT)
+
+    def test_english_weekday_locale_is_honoured(self) -> None:
+        model = WatchfaceStudioModel()
+        pt = model.build_blueprint(get_builtin_preset("arch_digital"))
+        english = get_builtin_preset("arch_digital")
+        for widget in english["widgets"]:
+            if widget["role"] == "weekday":
+                widget["locale"] = "en"
+        en = model.build_blueprint(english)
+        self.assertEqual(en.config.locale, "en")
+        self.assertNotEqual(pt.package, en.package)
+
+        # Presets without a weekday widget fall back to the default locale.
+        no_weekday = model.build_blueprint(get_builtin_preset("manjaro_tty"))
+        self.assertEqual(no_weekday.config.locale, "pt")
+
+    def test_cache_hit_and_blueprint_invalidation(self) -> None:
+        model = WatchfaceStudioModel()
+        preset = get_builtin_preset("stacked_giant")
+
+        first = model.build_blueprint(preset)
+        second = model.build_blueprint(get_builtin_preset("stacked_giant"))
+        self.assertIs(first, second)
+        info = model.cache_info()
+        self.assertEqual(info["blueprint_cache_hits"], 1)
+        self.assertEqual(info["blueprint_cache_misses"], 1)
+        self.assertEqual(info["blueprint_cache_size"], 1)
+
+        edited = get_builtin_preset("stacked_giant")
+        edited["background"]["brackets_color"] = "#E5484D"
+        third = model.build_blueprint(edited)
+        self.assertNotEqual(third.package, first.package)
+        info = model.cache_info()
+        self.assertEqual(info["blueprint_cache_misses"], 2)
+        self.assertEqual(info["blueprint_cache_size"], 2)
+
+        # A name-only edit still changes the canonical JSON (fresh compile).
+        renamed = get_builtin_preset("stacked_giant")
+        renamed["name"] = "Stacked Cyber Giant II"
+        fourth = model.build_blueprint(renamed)
+        self.assertEqual(fourth.blueprint_name, "Stacked Cyber Giant II")
+        self.assertEqual(model.cache_info()["blueprint_cache_misses"], 3)
+
+    def test_cache_invalidated_by_background_photo_mtime(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            photo = Path(tmp) / "photo.png"
+            Image.new("RGB", (64, 64), (20, 90, 140)).save(photo)
+            blueprint = make_photo_blueprint(photo)
+
+            model = WatchfaceStudioModel()
+            first = model.build_blueprint(blueprint)
+            self.assertEqual(model.cache_info()["blueprint_cache_misses"], 1)
+
+            # Same file, unchanged stat => cache hit, no recompile.
+            self.assertIs(first, model.build_blueprint(blueprint))
+            self.assertEqual(model.cache_info()["blueprint_cache_hits"], 1)
+            self.assertEqual(model.cache_info()["blueprint_cache_misses"], 1)
+
+            # Touch the photo: (mtime_ns, size) changes => fresh compile.
+            stat = photo.stat()
+            os.utime(photo, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+            second = model.build_blueprint(blueprint)
+            self.assertIsNot(first, second)
+            self.assertEqual(model.cache_info()["blueprint_cache_misses"], 2)
+            self.assertEqual(model.cache_info()["blueprint_cache_size"], 2)
+
+    def test_clear_cache_drops_blueprint_entries(self) -> None:
+        model = WatchfaceStudioModel()
+        preset = get_builtin_preset("photo_hud")
+        first = model.build_blueprint(preset)
+        model.render_thumbnail(preset)
+        model.clear_cache()
+        info = model.cache_info()
+        self.assertEqual(info["blueprint_cache_size"], 0)
+        self.assertEqual(info["thumbnail_cache_size"], 0)
+        self.assertEqual(info["blueprint_preview_cache_size"], 0)
+
+        second = model.build_blueprint(preset)
+        self.assertIsNot(first, second)
+        self.assertEqual(second.package, first.package)
+        # Counters survive clear_cache().
+        self.assertEqual(model.cache_info()["blueprint_cache_misses"], 2)
+
+
+class TestBlueprintPreviewOnly(StudioModelAssertions):
+    """Blueprint simulation previews never recompile the .bin."""
+
+    def test_show_colon_toggles_and_caches(self) -> None:
+        model = WatchfaceStudioModel()
+        result = model.build_blueprint(get_builtin_preset("arch_digital"))
+
+        lit = model.render_blueprint_preview_only(result.package, show_colon=True)
+        blank = model.render_blueprint_preview_only(result.package, show_colon=False)
+
+        for png in (lit, blank):
+            self.assertTrue(png.startswith(PNG_SIGNATURE))
+            self.assertEqual(decode_png(png).size, (WATCH_WIDTH, WATCH_HEIGHT))
+
+        # The parity flip also advances :SS, so the two frames must differ.
+        self.assertIsNotNone(ImageChops.difference(decode_png(lit), decode_png(blank)).getbbox())
+
+        info = model.cache_info()
+        self.assertEqual(info["blueprint_preview_cache_misses"], 2)
+        self.assertEqual(info["blueprint_cache_misses"], 1)
+
+        # Re-requesting the same frame is a cache hit and never recompiles.
+        again = model.render_blueprint_preview_only(result.package, show_colon=True)
+        self.assertIs(again, lit)
+        info = model.cache_info()
+        self.assertEqual(info["blueprint_preview_cache_hits"], 1)
+        self.assertEqual(info["blueprint_cache_misses"], 1)
+
+    def test_matches_full_build_composite(self) -> None:
+        model = WatchfaceStudioModel()
+        result = model.build_blueprint(get_builtin_preset("ultra_minimal"))
+        preview = model.render_blueprint_preview_only(
+            result.package,
+            dt=DEFAULT_BLUEPRINT_SAMPLE_DT,
+            battery=85,
+            hr=72,
+            steps=6420,
+        )
+        self.assertEqual(preview, result.composite_png)
+
+    def test_reacts_to_simulation_values(self) -> None:
+        model = WatchfaceStudioModel()
+        result = model.build_blueprint(get_builtin_preset("manjaro_tty"))
+        base = decode_png(model.render_blueprint_preview_only(result.package))
+
+        for label, kwargs in {
+            "battery": {"battery": 12},
+            "hr": {"hr": 155},
+            "steps": {"steps": 99999},
+            "dt": {"dt": datetime(2026, 12, 15, 21, 47, 33)},
+        }.items():
+            with self.subTest(field=label):
+                png = model.render_blueprint_preview_only(result.package, **kwargs)
+                self.assertEqual(decode_png(png).size, (WATCH_WIDTH, WATCH_HEIGHT))
+                self.assertIsNotNone(
+                    ImageChops.difference(base, decode_png(png)).getbbox(),
+                    f"changing {label} must change composite pixels",
+                )
+
+    def test_rejects_empty_package_and_bad_dt(self) -> None:
+        model = WatchfaceStudioModel()
+        with self.assertRaises(ValueError):
+            model.render_blueprint_preview_only(b"")
+        with self.assertRaises(TypeError):
+            model.render_blueprint_preview_only(b"pkg", dt="2026-12-15")  # type: ignore[arg-type]
+
+
+class TestBlueprintThumbnails(StudioModelAssertions):
+    """Gallery-grid thumbnails: exact size, PNG bytes, cached."""
+
+    def test_thumbnail_size_and_cache(self) -> None:
+        model = WatchfaceStudioModel()
+        preset = get_builtin_preset("arch_digital")
+
+        thumb = model.render_thumbnail(preset)
+        self.assertTrue(thumb.startswith(PNG_SIGNATURE))
+        image = decode_png(thumb)
+        self.assertEqual(image.size, (96, 114))
+        self.assertEqual(image.mode, "RGB")
+
+        again = model.render_thumbnail(preset)
+        self.assertIs(again, thumb)
+        info = model.cache_info()
+        self.assertEqual(info["thumbnail_cache_hits"], 1)
+        self.assertEqual(info["thumbnail_cache_misses"], 1)
+        self.assertEqual(info["thumbnail_cache_size"], 1)
+        # The underlying build was compiled once and then reused.
+        self.assertEqual(info["blueprint_cache_misses"], 1)
+
+    def test_thumbnail_custom_sizes(self) -> None:
+        model = WatchfaceStudioModel()
+        preset = get_builtin_preset("photo_hud")
+        for width, height in ((168, 200), (48, 57), (120, 142)):
+            with self.subTest(size=(width, height)):
+                thumb = model.render_thumbnail(preset, width=width, height=height)
+                self.assertTrue(thumb.startswith(PNG_SIGNATURE))
+                self.assertEqual(decode_png(thumb).size, (width, height))
+        self.assertEqual(model.cache_info()["thumbnail_cache_size"], 3)
+        self.assertEqual(model.cache_info()["blueprint_cache_misses"], 1)
+
+    def test_thumbnail_for_every_preset(self) -> None:
+        model = WatchfaceStudioModel()
+        for slug in BUILTIN_PRESET_ORDER:
+            with self.subTest(preset=slug):
+                thumb = model.render_thumbnail(get_builtin_preset(slug))
+                self.assertEqual(decode_png(thumb).size, (96, 114))
+
+    def test_thumbnail_rejects_invalid_blueprint(self) -> None:
+        model = WatchfaceStudioModel()
+        invalid = get_builtin_preset("ultra_minimal")
+        invalid["widgets"] = []
+        with self.assertRaises(BlueprintValidationError):
+            model.render_thumbnail(invalid)
+        self.assertEqual(model.cache_info()["thumbnail_cache_size"], 0)
+
+
+class TestHeadlessImport(unittest.TestCase):
+    """``watchgui.studio_model`` must stay importable without GUI/BlueZ deps."""
+
+    def test_import_pulls_no_gui_or_bluetooth_modules(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        code = (
+            "import sys\n"
+            "import watchgui.studio_model\n"
+            "forbidden = [m for m in sys.modules if m.split('.')[0] in "
+            "('gi', 'Gtk', 'Gdk', 'Adw') or m in ('watchctl.ble', 'watchctl.daemon')]\n"
+            "assert not forbidden, forbidden\n"
+            "print('ok')\n"
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout.strip(), "ok")
 
 
 if __name__ == "__main__":
