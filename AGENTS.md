@@ -1,0 +1,140 @@
+# AGENTS.md — Engineering & Reverse-Engineering Context (`teste-watch`)
+
+This repository is a complete, hardware-verified Linux BLE control daemon (`watchd`), CLI (`watchctl`), and custom watchface compiler/DFU flasher for the **WearPro `c63C2` (Realtek RTL8762D / `ic_type = 0x09`)** smartwatch.
+
+Read this file first before modifying code, running tests, or interacting with Bluetooth hardware.
+
+---
+
+## 1. Non-Negotiable Anti-Brick Safety Rules
+
+> **CRITICAL HARDWARE FACT:** The `c63C2` flash layout is **SINGLE-BANK with NO fallback** (`d0ff/fff1` reports `image_indicator = 0x0FF0`, confirmed both live and by cross-checking `once-human/bsw051-open-firmware`). Overwriting any system bank (`0x2791` SecureBoot, `0x2792` RomPatch, `0x2793` App, `0x279A` UpperStack) with an incompatible binary causes an **irreversible BLE brick** (requiring case disassembly and UART/SWD soldering).
+
+Every agent and script **MUST** preserve these invariants:
+
+1. **Strict `image_id == 0x2799` ONLY allowlist** (Realtek `AppData6` / custom watchface resource slot). All firmware/bootloader/patch/app IDs must remain hard-blocked with `UnsafeImageError` in both `watchface/packer.py` and `watchface/uploader.py`.
+2. **Strict `ic_type == 0x09` ONLY** (Realtek RTL8762D / SBee2). Verified in both the 1024-byte image header and live `d0ff/fff1` pre-flight read.
+3. **Battery floor `>= 30%`** verified live via `180f/2a19` before entering OTA mode (`d0ff/ffd1 = 0x01`).
+4. **Package size bounds:** `1,088 <= len(pkg) <= 1,048,576` bytes, `len(pkg) == 1024 + payload_len`, and **4-byte payload alignment** (required by Realtek flash writes to avoid `LENGTH_ERROR 0x07`).
+5. **Mandatory `0x03` validation gate before `0x04` activation:** DFU cmd `0x04` (Activate Image & Reset) must NEVER be sent unless cmd `0x03 99 27` returns notification `10 03 01` (`status == 0x01`).
+6. **Safe-by-default `dry_run=True`:** `RealtekDFUUploader.upload()` defaults to `dry_run=True` (zero BLE writes). Live writes require explicit `dry_run=False, confirm_image_id=0x2799`.
+7. **Always pause `watchd` before DFU:** `watchd` holds an active BlueZ connection to `D9:7A:7B:CD:A0:10`. Run `watchctl pause` (or pass `--pause-watchd` to `watchface.bluez_dfu`) before live DFU and `watchctl resume` in `finally`.
+8. **Never flash third-party RTL8762D system firmwares** (e.g., `once-human/bsw051-open-firmware` targets Fire-Boltt BSW051 `368×448` QSPI + `CHSC5816` touch, completely incompatible with `c63C2`'s `240×284` hardware).
+
+---
+
+## 2. Target Hardware & Environment
+
+| Property | Verified Value |
+| --- | --- |
+| Watch Model / Name | WearPro `c63C2` / `Smart Watch` |
+| SoC / IC Type | Realtek **RTL8762D** (`SBee2`, `ic_type = 0x09`) |
+| BLE MAC / Classic MAC | `D9:7A:7B:CD:A0:10` / `12:A2:00:49:0D:AF` |
+| Tested Firmwares | `1.21.97`, `1.23.97` (`RomPatch 0x580ef000`) |
+| Display / Preview Resolution | **`240 × 284`** px / **`168 × 200`** px |
+| Flash Bank Mode | **Single-bank (`0x0FF0`, no rollback)** |
+| Host OS / Python | Manjaro Linux (Arch), Python 3.14, system `gi` (`GLib`/`Gio`), `Pillow`, `cryptography` |
+| Test Runner | **`python3 -m unittest discover -s tests`** (`pytest` and `bleak` are NOT required) |
+
+---
+
+## 3. Repository Architecture
+
+| Path | Responsibility |
+| --- | --- |
+| `watchctl/config.py` | Hardware MACs, GATT service/characteristic UUIDs, socket/Pomodoro defaults |
+| `watchctl/protocol.py` | Pure WearPro `c1a1`/`c1a2` framing (`0x55 0x20`/`0x30`, CRC-8 `poly=0x1D` ref `0xB8` `init=0xFF`), handshake, time sync, battery, find-watch, notifications (`DEFAULT_NOTIFY_APP_TYPE = 0x02`) |
+| `watchctl/ble.py` | Persistent event-driven BlueZ D-Bus GATT client (`GLib`/`Gio`), auto-reconnect, write queue |
+| `watchctl/pomodoro.py` | Pure-Python Pomodoro timer state machine |
+| `watchctl/daemon.py` | `watchd` systemd user daemon (Unix JSON-line socket `$XDG_RUNTIME_DIR/watchd.sock` + BLE + Pomodoro) |
+| `watchctl/cli.py` | `watchctl` thin CLI client (`status`, `notify`, `find`, `run`, `pomodoro`, `sync-time`, `pause`, `resume`) |
+| `watchface/packer.py` | Realtek 1024B header builder, **`compute_realtek_image_hash()`**, AES-256-ECB per-ATT-packet crypto, `rtk_dfu_buffer_crc16`, DFU chunking, WearPro `AA BB CC DD` + `AA 55` RGB565-BE raw/RLE codec, `validate_package()` |
+| `watchface/uploader.py` | Offline-testable Realtek DFU state machine with anti-brick guardrails and `0x04` immediate-reset tolerance |
+| `watchface/bluez_dfu.py` | Live BlueZ D-Bus `DFUTransport` (`BeeTgt` bootloader discovery, `--digital`, `--accent`, `--pause-watchd`, `--live`) |
+| `watchface/digital.py` | **Option A — Pure-digital `240×284` Arch-Manjaro Tech Dashboard** (`HH:MM`, blinking `:`, `:SS`, `DD/MM`, weekday, battery `%`, `BPM`, `PASSOS`; palettes: `cyan`, `manjaro`, `amber`, `mono`) |
+| `watchface/dynamic.py` | Dynamic analog+tech `240×284` builder + `render_dynamic_composite()` offline layer compositor |
+| `watchface/design.py` | Shared typography (`load_font`), theme, chamfered geometry, and static preview renderer |
+| `tools/parse_btsnoop.py` | Zero-dependency Android `btsnoop_hci.log` -> HCI/L2CAP/ATT decoder |
+| `tools/probe_protocol.py` | Interactive BLE protocol probe utility |
+| `tools/probe_widgets.py` | Safe `0x2799` visual widget-ID grid generator used to discover unknown `element_type` IDs on hardware |
+| `systemd/watchd.service` | User systemd unit (`~/.config/systemd/user/watchd.service`) |
+| `docs/protocol_findings.md` | Complete BLE GATT map, `c1a1`/`c1a2` CRC-8 spec, notification `app_type`, and Realtek DFU wire trace |
+| `docs/watchface_format.md` | Complete Realtek 1024B header, `auth.image_hash`, `AA BB CC DD` container, `AA 55` RLE, and verified widget ID table |
+| `tests/` | 236 deterministic offline unit tests (never touch Bluetooth or hardware) |
+
+---
+
+## 4. Hard-Won Protocol & Binary Discoveries (Cheat Sheet)
+
+Full specs live in [`docs/protocol_findings.md`](docs/protocol_findings.md) and [`docs/watchface_format.md`](docs/watchface_format.md). Key facts that save hours of re-discovery:
+
+### 4.1 WearPro Control Channel (`c1a1` / `c1a2`)
+- Normal operation uses service `c3e6c1a0-e966-1000-8000-be99c223df6a`: TX on `c1a1` (`write-without-response`), RX on `c1a2` (`notify`). `01ff` (`ff02`/`ff03`) is unused.
+- **L1 Frame:** `55 <dir:20|30> <l2_len:u16be> 00 <crc8> <seq:u16be> <L2>`
+- **CRC-8:** `poly=0x1D` (reflected `0xB8`), `init=0xFF`, `xorout=0x00`, LSB-first over L2 bytes.
+- **Notifications (`06/60`):** `<app_type:u8><utf16le_no_nul>`, max 67 chars (single ATT packet under MTU 247). Live-tested icon IDs: **`0x02`** = clean generic message icon (current default), `0x07` = WhatsApp.
+
+### 4.2 Realtek RTL8762D OTA / DFU (`d0ff` -> `BeeTgt` `6287`)
+- Entering OTA (`d0ff/ffd1 = 0x01`) reboots the watch into **`BeeTgt`** (advertising service `6287` under a **different BLE MAC**; `BlueZDFUTransport` removes stale `BeeTgt` BlueZ cache entries and scans fresh for live `BeeTgt` / `6287`).
+- **OTA Transport Encryption:** **AES-256-ECB** with the Realtek Bee2 SDK default key:
+  `4e46f8c5092b29e29a971a0cd1f610fb1f6763df807a7e70960d4cd3118e601a`
+  Applied **per ATT packet** on complete 16-byte blocks only (`(len(pkt) // 16) * 16`); trailing remainder bytes are sent plaintext.
+- **DFU Buffers:** Buffer 0 carries image offsets `0x000C..0x07FF` (`2,036 B`), subsequent buffers `2,048 B`, split into `<= 240 B` ATT Write Commands on `6387`. Buffer check (`0x0a`) is 16-bit big-endian word XOR over post-AES wire bytes.
+- **CRACKED `auth.image_hash` (`0x0174..0x0193`, 32 bytes):**
+  ```python
+  auth_hash = hashlib.sha256(img[0x000C:0x0074] + img[0x0194:]).digest()
+  ```
+  Skips `0x0000..0x000B` (12B `T_IMG_CTRL_HEADER_FORMAT`) and `0x0074..0x0193` (288B `image_signature[256] + image_hash[32]`), while **including** `0x0064..0x0073` (16B `image_mac`) and `0x0194..end`. Leave `crc16 = 0x0000` (`crc16 != 0` modes with XOR-16 and `btxfcs` were all rejected with `0x05` on `0x03`).
+- **Cmd `0x04` (Activate & Reset) quirk:** The RTL8762D bootloader resets **immediately** upon receiving `0x04` before returning an ATT Write Response `0x13`. BlueZ may surface `ATT error: 0x0e` / disconnect — `watchface/uploader.py` explicitly treats an immediate disconnect on `0x04` (after `0x03 == 0x01`) as successful activation.
+
+### 4.3 Hardware-Verified WearPro `AA BB CC DD` Widget `element_type` Table (`fw 1.23.97`)
+- Container header: `AA BB CC DD` (Big-Endian 64B header + `N × 64B` descriptors + `AA 55` RGB565-BE raw/RLE sprite blobs). `0x0000` is color-key transparent on overlay sprites (use `#080808` / `0x0841` for opaque black on overlays).
+- Reuse sprite blobs across widgets via `shared_blob_index` to keep packages small (`~40–60 KB`).
+- Confirmed IDs (capture + live `tools/probe_widgets.py` on `fw 1.23.97`):
+  - `0x01`: Static background / icon / overlay (1 frame, RLE)
+  - `0x04`: Live battery percentage `0..100` (10 frames `0..9`, 2–3 digits)
+  - `0x05` / `0x08` / `0x0B`: Analog Hour / Minute / Second hands (1 frame, **RAW**, `extra1=(pivot_x, pivot_y)`)
+  - `0x06` / `0x07`: Digital Hour Tens (`H1`) / Units (`H2`) (10 frames `0..9`, single digit each)
+  - `0x09` / `0x0A`: Digital Minute Tens (`M1`) / Units (`M2`) (10 frames `0..9`, single digit each)
+  - `0x0C` / `0x0D`: Digital Second Tens (`S1`) / Units (`S2`) (10 frames `0..9`, updates every 10s / 1s)
+  - `0x0E`: Blinking time separator `:` (2 frames `[lit, blank]`, blinks every 1s)
+  - `0x10`: Weekday `SEG..DOM` / `MON..SUN` (7 frames; requires `extra1=data_offset`, `extra2=total_sprite_h << 16`)
+  - `0x12`: Month `01..12` (10 frames `0..9`, 2 digits)
+  - `0x14`: Day of month `01..31` (10 frames `0..9`, 2 digits)
+  - `0x15`: Heart rate `BPM` (11 frames `0..9,-`, up to 3 digits)
+  - `0x16`: Steps (11 frames `0..9,-`, up to 5 digits)
+  - `0x1B`: Watch selector preview thumbnail (`168 × 200`, 1 frame, RLE)
+
+---
+
+## 5. Common Developer & Agent Workflows
+
+```bash
+# 1. Run full offline test suite (236 tests, <5s, zero Bluetooth)
+python3 -m unittest discover -s tests
+
+# 2. Check live watch status / send notification / wrap long command
+watchctl status
+watchctl notify "Build" "All tests passed"
+watchctl run -- python3 -m unittest discover -s tests
+
+# 3. Render digital watchface preview PNG offline (cyan | manjaro | amber | mono)
+python3 -m watchface.digital --accent cyan --locale pt \
+    --composite-out preview_out/digital_tech_dashboard_composite.png \
+    --out preview_out/digital_tech_dashboard_240x284.bin
+
+# 4. Dry-run DFU verification (zero BLE writes)
+python3 -m watchface.bluez_dfu --digital --accent cyan --locale pt
+
+# 5. Guarded live DFU flash (auto-pauses and resumes watchd)
+python3 -m watchface.bluez_dfu --digital --accent cyan --locale pt --pause-watchd --live
+```
+
+### Working Conventions for Agents
+- Keep all unit tests 100% offline (mock `DFUTransport` / D-Bus; never open Bluetooth sockets in `tests/`).
+- Whenever adding a new watchface layout, verify:
+  1. `validate_package(pkg, raise_on_unsafe=True)` returns `valid=True, warnings=()`
+  2. `len(pkg) % 4 == 0`
+  3. Zero bounding-box overlap across all widgets on `240×284`
+  4. Visually inspect the rendered `render_dynamic_composite(pkg)` PNG before live flashing.
+- Keep `docs/protocol_findings.md`, `docs/watchface_format.md`, and this `AGENTS.md` updated in English whenever new protocol commands, widget IDs, or firmware findings are verified.

@@ -198,7 +198,7 @@ Check vectors from capture:
   - `app_type = 0x07` (WhatsApp)
   - `text = "Carlos : Mano, talvez compense mais, pq aí a gente teria mais do..."` (67 UTF-16 code units = 134 bytes, no NUL terminator; full ATT Write Command = 148 bytes, sent in a **single** BLE packet under MTU 247).
   - Note WearPro truncated the message at **67 characters** with `"..."` (leaving generous margin below the 244B ATT payload limit: `244 - 14 = 230B` = 115 UTF-16LE chars max single-packet).
-  - Known/candidate `app_type` values: `0x07` = WhatsApp (confirmed in capture); generic/SMS/other apps typically map to small enum IDs (`0x01`..`0x16` — default to `0x07` or `0x01`/`0x02`/`0x03` as configurable parameter until other apps are captured).
+  - Live-tested `app_type` values on `c63C2`: **`0x02`** = clean generic message icon (now `DEFAULT_NOTIFY_APP_TYPE` in `watchctl/protocol.py`), **`0x07`** = WhatsApp (confirmed in Android capture). Other tested values (`0x00`, `0x01`, `0x10`, `0xFF`) were also accepted by the watch.
 
 ### 4.6 Additional Commands Decoded from Capture
 
@@ -249,7 +249,7 @@ Check vectors from capture:
 | 14 | after each `0a` | `0x0012` (`6487`) | Notify | `10 0a 01 <offset:u32le>` | ACK `0x0a`: `status=0x01`, cumulative offset advances `0x000800` → ... → **`0x011f9c`** (73,628B) |
 | 15 | 172.521s | `0x0012` (`6487`) | Write Req | `03 99 27` | **Validate FW Image**: `image_id=0x2799` |
 | 16 | 172.698s | `0x0012` (`6487`) | Notify | `10 03 01` | ACK `0x03`: `status=0x01` (validation OK) |
-| 17 | 172.701s | `0x0012` (`6487`) | Write Req | `04` | **Active Image & Reset**: watch reboots back to normal mode (`conn=0x0005` at `t=175.584s`) |
+| 17 | 172.701s | `0x0012` (`6487`) | Write Req | `04` | **Active Image & Reset**: bootloader resets immediately before sending ATT Write Response `0x13` (BlueZ may raise `ATT error: 0x0e` / disconnect); watch reboots back to normal mode (`conn=0x0005` at `t=175.584s`) |
 
 ### 5.3 Proven DFU Buffer Check Checksum (`0x0a`, 36/36 Matched — 100%)
 Realtek DFU buffer check computes a **16-bit XOR over consecutive big-endian 16-bit words** of the exact wire bytes sent in the buffer (post-AES), packed little-endian into `0x0a`:
@@ -268,14 +268,8 @@ def rtk_dfu_buffer_crc16(buf: bytes) -> int:
 
 ### 5.4 Analysis of Extracted Watchface Binary (`/tmp/wearpro_btsnoop/captured_watchface_2799.bin`)
 - **Extracted stream size:** **73,616 bytes** (`0x11f90` bytes streamed on `6387` from offset `0x0c` to `0x011f9c`; total image size including 12-byte `T_IMG_CTRL_HEADER_FORMAT` sent encrypted in cmd `0x01` = **73,628 bytes**).
-- **Image ID:** `0x2799` (Realtek Bee2 custom dial / UI resource image ID).
-- **Encryption status:** **AES-ECB transport-encrypted** (confirmed by `fff1` `ota_mode = 0x0007` and structural inspection):
-  - Shannon entropy of full payload: **7.9860 bits/byte** (`body[512:]`: **7.9885 bits/byte**; `first 512B`: **4.8099 bits/byte**).
-  - The 16-byte ciphertext block `ba e3 23 20 6d 48 f6 a2 fd a7 14 f7 70 8e a7 93` repeats **58 times** across the 1024-byte Realtek MP header (`0x0010..0x03e0`, encrypting all-zero or all-`0xFF` padding blocks identically — classic ECB signature).
-  - Per Realtek Bee2 `aes_mode`, only complete 16-byte multiples within each packet/buffer are encrypted; trailing `< 16`-byte remainders are sent **plaintext**:
-    - Buffer 0 tail (`116 = 7×16 + 4`, bytes `2032..2035`): `40 02 00 00` (`0x00000240` LE = 576)
-    - Buffer 35 tail (`28 = 1×16 + 12`, bytes `73604..73615`): `00 00 02 04 81 e1 aa a1 01 0c 00 00`
-- **Resolution visibility:** Because the watchface header and pixel payload are AES-ECB encrypted on the wire, exact screen resolution and inner dial format are not directly readable from the ciphertext without the Realtek/WearPro OTA AES key. **Watchface builder work in Wave 3 will need either the watch's OTA AES-256 key (e.g., Realtek SDK default or WearPro APK key) or testing plaintext transfer with `ota_mode` / verifying whether the bootloader accepts only AES-encrypted images.**
+- **Image ID & Bank Safety:** `0x2799` corresponds to Realtek **`AppData6`** (custom dial / UI resource slot). Note that `d0ff/fff1` reports `image_indicator = 0x0FF0` (**single-bank, no fallback rollback**), so system image IDs (`0x2791` SecureBoot, `0x2792` RomPatch, `0x2793` App, `0x279A` UpperStack) must remain strictly blocked to prevent irreversible BLE bricks.
+- **OTA Encryption & Validation Solved:** See [`docs/watchface_format.md`](watchface_format.md) for the matched Realtek Bee2 default AES-256-ECB OTA key (`4e46f8c5092b29e29a971a0cd1f610fb1f6763df807a7e70960d4cd3118e601a`), the cracked `auth.image_hash` formula (`SHA256(img[0x000C:0x0074] + img[0x0194:])`), the `240×284` WearPro `AA BB CC DD` / `AA 55` RLE format, and the live-verified digital widget ID table.
 
 ---
 
