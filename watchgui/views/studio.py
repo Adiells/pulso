@@ -49,12 +49,6 @@ from watchface.blueprint import validate_blueprint as _validate_blueprint_obj
 from watchface.packer import (
     ALLOWED_IC_TYPE,
     ALLOWED_IMAGE_ID,
-    ELEM_COLON_BLINK,
-    ELEM_STATIC,
-    REALTEK_HEADER_SIZE,
-    WATCHFACE_MAGIC,
-    rgb565_be_to_image,
-    unpack_watchface_payload,
     validate_package,
 )
 from watchgui.ai_designer import (
@@ -343,43 +337,31 @@ def build_blueprint_package(
     )
 
 
-def render_colon_frames(package: bytes, sim: _Sim) -> tuple[bytes, bytes]:
+def render_colon_frames(
+    package: bytes,
+    sim: _Sim,
+    model: WatchfaceStudioModel | None = None,
+) -> tuple[bytes, bytes]:
     """Render ``(colon_lit_png, colon_blank_png)`` for ``package`` at ``sim``.
 
     The ``.bin`` is never recompiled: the package is decoded and composited.
-    The blank frame re-pastes the static background over every
-    ``ELEM_COLON_BLINK`` box so the blink simulation works regardless of the
-    composite renderer's colon handling.
+    ``WatchfaceStudioModel`` owns both renders and restores the static pixels
+    for the simulated blank colon frame.
     """
-    from watchface.dynamic import render_dynamic_composite  # noqa: PLC0415
-
     pkg = bytes(package)
-    lit = render_dynamic_composite(
-        pkg,
-        dt=sim.dt(),
-        hr=sim.hr,
-        steps=sim.steps,
-        battery_percent=sim.battery,
+    # A fallback model keeps this pure helper compatible for callers without
+    # a view-owned model while preserving one preview implementation.
+    renderer = model if model is not None else WatchfaceStudioModel()
+    common = {
+        "dt": sim.dt(),
+        "battery": sim.battery,
+        "hr": sim.hr,
+        "steps": sim.steps,
+    }
+    return (
+        renderer.render_blueprint_preview_only(pkg, **common, show_colon=True),
+        renderer.render_blueprint_preview_only(pkg, **common, show_colon=False),
     )
-    blank = lit.copy()
-    payload = pkg if pkg[:4] == WATCHFACE_MAGIC else pkg[REALTEK_HEADER_SIZE:]
-    parsed = unpack_watchface_payload(payload)
-    background = None
-    for element in parsed.elements:
-        if element.element_type == ELEM_STATIC and (element.width, element.height) == lit.size:
-            background = rgb565_be_to_image(element.width, element.height, element.rgb565_be)
-            break
-    if background is not None:
-        for element in parsed.elements:
-            if element.element_type == ELEM_COLON_BLINK:
-                box = (
-                    element.x,
-                    element.y,
-                    element.x + element.width,
-                    element.y + element.height,
-                )
-                blank.paste(background.crop(box), (element.x, element.y))
-    return _png_bytes(lit), _png_bytes(blank)
 
 
 def render_thumbnail_png(
@@ -2161,7 +2143,7 @@ class StudioView(Gtk.ScrolledWindow):
 
         def _worker() -> None:
             try:
-                frames = render_colon_frames(package, sim)
+                frames = render_colon_frames(package, sim, self._model)
                 error: Exception | None = None
             except Exception as exc:  # noqa: BLE001
                 frames, error = None, exc

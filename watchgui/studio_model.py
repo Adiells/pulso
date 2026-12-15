@@ -86,7 +86,9 @@ from watchface.dynamic import (
     render_dynamic_composite,
 )
 from watchface.packer import (
+    ELEM_COLON_BLINK,
     ELEM_PREVIEW,
+    ELEM_STATIC,
     PREVIEW_HEIGHT,
     PREVIEW_WIDTH,
     REALTEK_HEADER_SIZE,
@@ -764,6 +766,31 @@ class WatchfaceStudioModel:
             steps=steps_value,
             battery_percent=battery_value,
         )
+        if show_colon is False:
+            # The verified hardware colon sprite is always frame 0 in the
+            # offline compositor. Simulate its blank frame by restoring the
+            # corresponding pixels from the static background element.
+            payload = pkg if pkg[:4] == WATCHFACE_MAGIC else pkg[REALTEK_HEADER_SIZE:]
+            parsed = unpack_watchface_payload(payload)
+            background = next(
+                (
+                    rgb565_be_to_image(element.width, element.height, element.rgb565_be)
+                    for element in parsed.elements
+                    if element.element_type == ELEM_STATIC
+                    and (element.width, element.height) == composite.size
+                ),
+                None,
+            )
+            if background is not None:
+                for element in parsed.elements:
+                    if element.element_type == ELEM_COLON_BLINK:
+                        box = (
+                            element.x,
+                            element.y,
+                            element.x + element.width,
+                            element.y + element.height,
+                        )
+                        composite.paste(background.crop(box), (element.x, element.y))
         png = _png_bytes(composite)
         self._blueprint_preview_cache[key] = png
         while len(self._blueprint_preview_cache) > self._preview_cache_size:

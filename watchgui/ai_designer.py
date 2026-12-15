@@ -100,6 +100,12 @@ class GeminiWatchfaceDesigner:
             raise AIDesignerError(f"Gemini request failed (HTTP {exc.response.status_code})") from None
         except (httpx.HTTPError, ValueError):
             raise AIDesignerError("Gemini request failed") from None
+        except Exception:
+            # Custom transports and platform TLS/proxy layers can raise
+            # exceptions outside httpx's hierarchy, sometimes echoing request
+            # headers. Never let those details (including the API key) reach
+            # the UI or an exception traceback.
+            raise AIDesignerError("Gemini request failed") from None
         finally:
             if own_client:
                 client.close()

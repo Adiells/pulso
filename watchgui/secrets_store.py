@@ -74,6 +74,10 @@ class SecretStore:
 
     def _write_json(self, path: Path, value: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # ``mkdir(mode=...)`` does not tighten an existing directory.  The
+        # fallback may contain a credential, so keep its containing directory
+        # private even when it predates this version of WatchGUI.
+        os.chmod(path.parent, 0o700)
         fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
