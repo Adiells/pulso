@@ -1,4 +1,4 @@
-"""Native GTK4 + Libadwaita desktop application for WearPro ``c63C2`` (``watchgui``)."""
+"""Pulso: native GTK4 + Libadwaita desktop companion for WearPro ``c63C2`` (``watchgui``)."""
 
 from __future__ import annotations
 
@@ -15,11 +15,14 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from watchgui.client import WatchdClient
 from watchgui.dfu_worker import DFUWorker
+from watchgui.secrets_store import SecretStore
 from watchgui.studio_model import WatchfaceStudioModel
 from watchgui.views import DashboardView, StudioView, ToolsView
+from watchgui.views.preferences import present_preferences
 
 __all__ = [
     "APP_ID",
+    "APP_NAME",
     "VALID_TABS",
     "WatchCtlApp",
     "WatchCtlWindow",
@@ -27,6 +30,7 @@ __all__ = [
 ]
 
 APP_ID = "io.github.teste_watch.watchgui"
+APP_NAME = "Pulso"
 VALID_TABS: tuple[str, ...] = ("dashboard", "studio", "tools")
 _STYLE_CSS_PATH = Path(__file__).resolve().parent / "style.css"
 _POLL_INTERVAL_SECONDS = 2
@@ -57,11 +61,13 @@ class WatchCtlWindow(Adw.ApplicationWindow):
         client: WatchdClient | None = None,
         studio_model: WatchfaceStudioModel | None = None,
         dfu_worker: DFUWorker | None = None,
+        secret_store: SecretStore | None = None,
     ) -> None:
         super().__init__(application=application)
-        self.set_title("WatchCtl")
-        self.set_default_size(980, 740)
+        self.set_title(APP_NAME)
+        self.set_default_size(1100, 780)
 
+        self.secret_store = secret_store if secret_store is not None else SecretStore()
         self.client = client if client is not None else WatchdClient()
         self.studio_model = (
             studio_model if studio_model is not None else WatchfaceStudioModel()
@@ -79,6 +85,16 @@ class WatchCtlWindow(Adw.ApplicationWindow):
 
         header = Adw.HeaderBar()
         self._view_stack = Adw.ViewStack()
+
+        wordmark = Gtk.Label(label=APP_NAME)
+        wordmark.add_css_class("pulso-wordmark")
+        header.pack_start(wordmark)
+
+        prefs_btn = Gtk.Button.new_from_icon_name("emblem-system-symbolic")
+        prefs_btn.set_tooltip_text("Preferences (Ctrl+,)")
+        prefs_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Preferences"])
+        prefs_btn.connect("clicked", lambda _b: self.open_preferences())
+        header.pack_end(prefs_btn)
 
         self._view_switcher = Adw.ViewSwitcher()
         self._view_switcher.set_stack(self._view_stack)
@@ -102,6 +118,7 @@ class WatchCtlWindow(Adw.ApplicationWindow):
             self.dfu_worker,
             self.client,
             on_toast=self.show_toast,
+            secret_store=self.secret_store,
         )
         self.tools_view = ToolsView(
             self.client,
@@ -117,7 +134,7 @@ class WatchCtlWindow(Adw.ApplicationWindow):
         self._view_stack.add_titled_with_icon(
             self.studio_view,
             "studio",
-            "Watchface Studio",
+            "Studio",
             "applications-graphics-symbolic",
         )
         self._view_stack.add_titled_with_icon(
@@ -146,6 +163,14 @@ class WatchCtlWindow(Adw.ApplicationWindow):
         target = tab.strip().lower()
         if target in VALID_TABS:
             self._view_stack.set_visible_child_name(target)
+
+    def open_preferences(self) -> None:
+        """Present the Pulso preferences dialog (Gemini key + models)."""
+        present_preferences(
+            self,
+            self.secret_store,
+            on_changed=self.studio_view.refresh_ai_state,
+        )
 
     def show_toast(self, message: str) -> None:
         """Present a transient Libadwaita toast message."""
@@ -215,6 +240,7 @@ class WatchCtlWindow(Adw.ApplicationWindow):
         if self._poll_source_id is not None:
             GLib.source_remove(self._poll_source_id)
             self._poll_source_id = None
+        self.dashboard_view.shutdown()
         self.studio_view.shutdown()
         self.tools_view.shutdown()
         self.client.shutdown(wait=False)
@@ -243,11 +269,21 @@ class WatchCtlApp(Adw.Application):
 
     def do_startup(self) -> None:
         Adw.Application.do_startup(self)
+        GLib.set_application_name(APP_NAME)
+        Gtk.Window.set_default_icon_name("watchgui")
+        prefs_action = Gio.SimpleAction.new("preferences", None)
+        prefs_action.connect("activate", self._on_preferences_action)
+        self.add_action(prefs_action)
+        self.set_accels_for_action("app.preferences", ["<Control>comma"])
         style_manager = Adw.StyleManager.get_default()
         style_manager.set_color_scheme(Adw.ColorScheme.PREFER_DARK)
         if not self._css_loaded:
             _load_css_once()
             self._css_loaded = True
+
+    def _on_preferences_action(self, _action: Gio.SimpleAction, _param: Any) -> None:
+        if self._window is not None:
+            self._window.open_preferences()
 
     def do_command_line(self, command_line: Gio.ApplicationCommandLine) -> int:
         options = command_line.get_options_dict()
@@ -276,7 +312,7 @@ class WatchCtlApp(Adw.Application):
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="watchgui",
-        description="Native GTK4 + Libadwaita desktop app for WearPro c63C2.",
+        description="Pulso: native GTK4 + Libadwaita desktop app for WearPro c63C2.",
     )
     parser.add_argument(
         "--tab",

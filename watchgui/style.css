@@ -1,29 +1,87 @@
-/* watchgui — GTK4 / Libadwaita stylesheet
+/* Pulso (watchgui) - GTK4 / Libadwaita stylesheet
  *
- * Dark-friendly, minimal. Uses Libadwaita named colors where possible and
- * the Arch-Manjaro electric-cyan #00E5FF as the accent.
- * GTK4 CSS only: no box-shadow, no gap, no web-only properties.
+ * AMOLED-black + electric cyan / emerald aesthetic. Valid GTK4 CSS only:
+ * no text-align, box-sizing, gap, grid-*, cursor or other web-only properties.
  */
 
 /* ---------------------------------------------------------------------------
- * Palette
+ * Brand accent (overrides the Libadwaita accent colour inside Pulso)
  * ------------------------------------------------------------------------- */
 
-:root {
-  --wg-accent: #00e5ff;
-  --wg-accent-soft: rgba(0, 229, 255, 0.35);
-  --wg-accent-faint: rgba(0, 229, 255, 0.12);
-  --wg-amoled: #000000;
-  --wg-bezel: #0b0f17;
-  --wg-ok: #34d399;
-  --wg-warn: #fbbf24;
-  --wg-off: #9ca3af;
+@define-color accent_bg_color #00a9c2;
+@define-color accent_fg_color #00181d;
+@define-color accent_color #22d3ee;
+
+/* ---------------------------------------------------------------------------
+ * Brand wordmark in the header bar
+ * ------------------------------------------------------------------------- */
+
+.pulso-wordmark {
+  font-weight: 800;
+  font-size: 15px;
+  letter-spacing: 2px;
+  color: #22d3ee;
+  padding: 0 10px;
 }
 
 /* ---------------------------------------------------------------------------
- * AMOLED watch preview frame
+ * Cards (battery gauge, Pomodoro ring)
  * ------------------------------------------------------------------------- */
 
+.pulso-card {
+  background-color: alpha(@card_bg_color, 0.9);
+  border: 1px solid alpha(#22d3ee, 0.18);
+  border-radius: 18px;
+  padding: 16px;
+}
+
+.ring-percent {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 34px;
+  font-weight: 800;
+}
+
+.ring-caption {
+  font-size: 0.85em;
+  opacity: 0.65;
+}
+
+/* ---------------------------------------------------------------------------
+ * AMOLED smartwatch bezel (Watchface Studio preview stage)
+ * ------------------------------------------------------------------------- */
+
+.watch-bezel {
+  background-image: linear-gradient(145deg, #454d5c 0%, #171b23 30%, #0a0c10 62%, #343b48 100%);
+  border: 1px solid #5d6778;
+  border-radius: 58px;
+  padding: 16px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), inset 0 0 0 2px rgba(255, 255, 255, 0.06);
+}
+
+.watch-screen {
+  background-color: #000000;
+  border: 2px solid #000000;
+  border-radius: 40px;
+}
+
+.watch-screen picture {
+  background-color: #000000;
+}
+
+.watch-crown {
+  background-image: linear-gradient(to bottom, #6b7586, #2a303b 55%, #4f5868);
+  border: 1px solid #1a1e26;
+  border-radius: 0 5px 5px 0;
+}
+
+.watch-side-button {
+  background-image: linear-gradient(to bottom, #596273, #262b35);
+  border: 1px solid #1a1e26;
+  border-radius: 0 4px 4px 0;
+}
+
+/* Legacy frame (kept for backward compatibility) */
 .watch-preview-frame {
   background-color: #000000;
   border: 2px solid rgba(0, 229, 255, 0.35);
@@ -31,13 +89,70 @@
   padding: 10px;
 }
 
-.watch-preview-frame image {
-  border-radius: 16px;
+/* ---------------------------------------------------------------------------
+ * Gallery strip cards
+ * ------------------------------------------------------------------------- */
+
+.gallery-card {
+  padding: 8px;
+  border-radius: 14px;
+  border: 1px solid alpha(currentColor, 0.12);
+  background-color: alpha(currentColor, 0.04);
+}
+
+.gallery-card:hover {
+  background-color: alpha(#22d3ee, 0.10);
+  border-color: alpha(#22d3ee, 0.45);
+}
+
+.gallery-card.selected {
+  background-color: alpha(#22d3ee, 0.16);
+  border: 2px solid #22d3ee;
+}
+
+.gallery-thumb {
   background-color: #000000;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
 }
 
 /* ---------------------------------------------------------------------------
- * Tabular monospace readouts (battery, steps, BPM, counters…)
+ * Chips (notification presets, AI inspiration, accent palette)
+ * ------------------------------------------------------------------------- */
+
+.chip {
+  padding: 4px 14px;
+  min-height: 26px;
+  background-color: alpha(#22d3ee, 0.12);
+  border: 1px solid alpha(#22d3ee, 0.35);
+}
+
+.chip:hover {
+  background-color: alpha(#22d3ee, 0.24);
+}
+
+.chip.accent-cyan {
+  border-color: #00e5ff;
+  color: #00e5ff;
+}
+
+.chip.accent-manjaro {
+  border-color: #35bf5c;
+  color: #35bf5c;
+}
+
+.chip.accent-amber {
+  border-color: #ffb300;
+  color: #ffb300;
+}
+
+.chip.accent-mono {
+  border-color: #c9d1dc;
+  color: #c9d1dc;
+}
+
+/* ---------------------------------------------------------------------------
+ * Tabular monospace readouts (battery, steps, BPM, counters...)
  * ------------------------------------------------------------------------- */
 
 .mono-value {
@@ -47,7 +162,7 @@
 }
 
 /* ---------------------------------------------------------------------------
- * Connection status pills: BLE connected / paused / disconnected
+ * Status pills: BLE connected / paused / disconnected
  * ------------------------------------------------------------------------- */
 
 .status-pill-ok,
@@ -78,22 +193,71 @@
 }
 
 /* ---------------------------------------------------------------------------
- * DFU safety badge: 0x2799 · auth_hash OK
+ * DFU safety / build audit pill: 0x2799 | size | buffers | VALID
  * ------------------------------------------------------------------------- */
 
-.audit-badge-ok {
-  background-color: rgba(0, 229, 255, 0.12);
-  color: #2dd4bf;
-  border: 1px solid rgba(0, 229, 255, 0.45);
+.audit-badge-ok,
+.audit-badge-bad,
+.audit-badge-busy {
   border-radius: 999px;
-  padding: 2px 10px;
+  padding: 3px 12px;
   font-size: 0.85em;
   font-weight: 700;
   font-family: "JetBrains Mono", monospace;
 }
 
+.audit-badge-ok {
+  background-color: rgba(0, 229, 255, 0.12);
+  color: #2dd4bf;
+  border: 1px solid rgba(0, 229, 255, 0.45);
+}
+
+.audit-badge-bad {
+  background-color: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.50);
+}
+
+.audit-badge-busy {
+  background-color: rgba(156, 163, 175, 0.14);
+  color: #9ca3af;
+  border: 1px solid rgba(156, 163, 175, 0.40);
+}
+
 /* ---------------------------------------------------------------------------
- * Pomodoro countdown
+ * Inline blueprint validation warnings
+ * ------------------------------------------------------------------------- */
+
+.validation-warning {
+  color: #fbbf24;
+  background-color: rgba(251, 191, 36, 0.10);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 0.9em;
+}
+
+/* ---------------------------------------------------------------------------
+ * AI studio
+ * ------------------------------------------------------------------------- */
+
+.web-builder-highlight {
+  border: 1px solid alpha(#22d3ee, 0.55);
+  border-radius: 14px;
+  padding: 10px;
+  background-color: alpha(#22d3ee, 0.06);
+}
+
+.pulso-textview {
+  background-color: transparent;
+}
+
+.pulso-mode-switcher {
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------------------
+ * Pomodoro countdown (legacy class kept for compatibility)
  * ------------------------------------------------------------------------- */
 
 .pomodoro-timer {
@@ -101,6 +265,5 @@
   font-variant-numeric: tabular-nums;
   font-size: 36px;
   font-weight: 700;
-  /* GTK4 has no CSS text-align property; center the label in its widget. */
-  color: var(--wg-accent);
+  color: #22d3ee;
 }
