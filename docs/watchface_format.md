@@ -110,11 +110,16 @@ All multi-byte fields in the Realtek image header are **Little-Endian**. Unused 
 | `0x0174..0x0193` | 32B | `062410b665a9d2a5cee0b95c2c4092889c6bf524c893a95f37645d078a1063c5` | `T_AUTH_HEADER_FORMAT.image_hash[32]` (see Open Audit Item below) |
 | `0x0194..0x03FF` | 620B | `0xFF × 620` | `git_ver` / `rsa_pub_key` / reserved padding |
 
-> **IMPORTANT — Open Audit Item for W9 (`0x0174..0x0193` `image_hash`):**
-> Exhaustive offline testing (>15,000 combinations of SHA-256, HMAC-SHA256, SHA3-256, BLAKE2s, byte/word-swaps, `ctrl_flag` bitmasks, header span exclusions, and ciphertext hashes) did **not** reproduce the exact 32-byte value at `0x0174..0x0193` from `captured_watchface_2799.bin`.
+> **VERIFIED — `0x0174..0x0193` `auth.image_hash` Cracked Bit-for-Bit (2026-12-14):**
+> The 32-byte `image_hash` at `0x0174..0x0193` is a plain **SHA-256** digest over the decrypted image excluding:
+> - `0x0000..0x000B` (12B `T_IMG_CTRL_HEADER_FORMAT`, so flash transitions of `not_ready`/`not_obsolete` do not invalidate the hash)
+> - `0x0074..0x0193` (288B `image_signature[256]` + `image_hash[32]`), while keeping `0x000C..0x0073` (104B) and `0x0194..end` (620B header tail + full payload).
 >
-> - When `crc16 == 0x0000`, Realtek RTL8762D DFU cmd `0x03` (`Validate FW Image`) runs ROM `check_image_sha256` against `image_hash[32]`; if `crc16 != 0x0000`, Realtek ROM selects CRC-16 validation instead.
-> - **Consequence:** Re-packing/replaying the captured binary with its original `auth_hash` is bit-for-bit verified. Before flashing any **newly generated** custom watchface to real hardware, W9 / live validation should either (1) confirm the exact `check_image_sha256` input span from the Realtek RTL8762D SDK (`patch_header_check.c`) or WearPro APK, or (2) test whether `crc16 != 0` passes cmd `0x03` on the watchface slot `0x2799` (if `0x03` rejects with status `!= 0x01`, `uploader.py` aborts before cmd `0x04` and never activates the rejected image).
+> ```python
+> auth_hash = hashlib.sha256(img[0x000C:0x0074] + img[0x0194:]).digest()
+> # Reproduces 062410b665a9d2a5cee0b95c2c4092889c6bf524c893a95f37645d078a1063c5 bit-for-bit!
+> ```
+> `build_realtek_header()` now computes and embeds `auth_hash` automatically whenever `auth_hash=None`.
 
 ---
 

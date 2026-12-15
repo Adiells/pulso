@@ -20,6 +20,7 @@ Nothing in this module touches Bluetooth or talks to hardware.
 
 from __future__ import annotations
 
+import hashlib
 import struct
 from dataclasses import dataclass
 from typing import Any, Sequence
@@ -79,6 +80,7 @@ __all__ = [
     "PackageAuditReport",
     # Checksum & crypto
     "rtk_dfu_buffer_crc16",
+    "compute_realtek_image_hash",
     "build_buffer_check_packet",
     "aes_ecb_encrypt_packet",
     "aes_ecb_decrypt_packet",
@@ -265,6 +267,24 @@ def _make_aes_ecb_cipher(key: bytes):
 # ---------------------------------------------------------------------------
 # Checksum & AES-256-ECB transport crypto
 # ---------------------------------------------------------------------------
+
+
+def compute_realtek_image_hash(image: bytes) -> bytes:
+    """Compute Realtek RTL8762D (``ic_type=0x09``) ``auth.image_hash`` (SHA-256).
+
+    Hashes the plaintext image excluding:
+    * ``0x0000..0x000B`` (12B ``T_IMG_CTRL_HEADER_FORMAT``)
+    * ``0x0074..0x0193`` (288B ``image_signature[256]`` + ``image_hash[32]``)
+
+    Verified bit-for-bit against the captured WearPro ``0x2799`` watchface
+    (``062410b665a9d2a5cee0b95c2c4092889c6bf524c893a95f37645d078a1063c5``).
+    """
+    raw = bytes(image)
+    if len(raw) < REALTEK_HEADER_SIZE:
+        raise InvalidPackageError(
+            f"image too short for auth.image_hash: {len(raw)} < {REALTEK_HEADER_SIZE}"
+        )
+    return hashlib.sha256(raw[0x000C:0x0074] + raw[0x0194:]).digest()
 
 
 def rtk_dfu_buffer_crc16(buf: bytes) -> int:
@@ -521,8 +541,12 @@ def build_realtek_header(
     header[0:CTRL_HEADER_SIZE] = ctrl.to_bytes()
     header[0x000C:0x001C] = uuid
     struct.pack_into("<I", header, 0x0060, ver_word)
-    if auth_hash is not None:
-        header[AUTH_HASH_OFFSET : AUTH_HASH_OFFSET + AUTH_HASH_SIZE] = auth_hash
+    computed_hash = (
+        auth_hash
+        if auth_hash is not None
+        else compute_realtek_image_hash(bytes(header) + bytes(payload))
+    )
+    header[AUTH_HASH_OFFSET : AUTH_HASH_OFFSET + AUTH_HASH_SIZE] = computed_hash
     return bytes(header)
 
 
@@ -1386,6 +1410,13 @@ def validate_package(
             "crc16 == 0 and auth_hash at 0x0174..0x0193 is unset; Realtek DFU "
             "cmd 0x03 validation may require either valid image_hash or non-zero crc16"
         )
+    elif auth_hash_present and total_size >= REALTEK_HEADER_SIZE:
+        expected_hash = compute_realtek_image_hash(raw)
+        if auth_hash != expected_hash:
+            warnings.append(
+                f"auth_hash mismatch at 0x0174..0x0193: got {auth_hash.hex()}, "
+                f"expected {expected_hash.hex()}"
+            )
 
     # Watchface container inspection
     payload = raw[REALTEK_HEADER_SIZE:] if total_size >= REALTEK_HEADER_SIZE else b""

@@ -61,6 +61,7 @@ from watchface.packer import (
     build_ctrl_header,
     build_realtek_header,
     chunk_for_dfu,
+    compute_realtek_image_hash,
     decode_rle_row,
     decrypt_captured_dfu_stream,
     encode_rle_row,
@@ -514,6 +515,15 @@ class TestOtaAesCryptoAndCaptureRoundTrip(unittest.TestCase):
         self.assertEqual(audit.element_count, 12)
         self.assertTrue(audit.has_watchface_magic)
         self.assertTrue(audit.auth_hash_present)
+        self.assertEqual(audit.warnings, ())
+        self.assertEqual(
+            compute_realtek_image_hash(plaintext_img).hex(),
+            "062410b665a9d2a5cee0b95c2c4092889c6bf524c893a95f37645d078a1063c5",
+        )
+        self.assertEqual(
+            compute_realtek_image_hash(plaintext_img).hex(),
+            audit.auth_hash_hex,
+        )
         self.assertEqual(audit.buffer_count, 36)
         self.assertEqual(audit.packet_count, 324)
 
