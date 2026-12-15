@@ -58,10 +58,21 @@ __all__ = [
     "REALTEK_SDK_DEFAULT_OTA_KEY",
     # Element types
     "ELEM_STATIC",
+    "ELEM_BATTERY",
     "ELEM_HOUR_HAND",
+    "ELEM_HOUR_TENS",
+    "ELEM_HOUR_UNITS",
     "ELEM_MINUTE_HAND",
+    "ELEM_MINUTE_TENS",
+    "ELEM_MINUTE_UNITS",
+    "ELEM_SECOND_HAND",
+    "ELEM_SECOND_TENS",
+    "ELEM_SECOND_UNITS",
+    "ELEM_COLON_BLINK",
     "ELEM_WEEKDAY",
+    "ELEM_MONTH",
     "ELEM_DATE_SMALL",
+    "ELEM_DAY",
     "ELEM_DIGITS_LARGE",
     "ELEM_HEART_RATE",
     "ELEM_STEPS",
@@ -171,13 +182,24 @@ REALTEK_SDK_DEFAULT_OTA_KEY: bytes = bytes.fromhex(
     "4e46f8c5092b29e29a971a0cd1f610fb1f6763df807a7e70960d4cd3118e601a"
 )
 
-# Observed WearPro watchface element type IDs.
+# Hardware-verified WearPro c63C2 watchface element type IDs (capture + live probe).
 ELEM_STATIC: int = 0x01
+ELEM_BATTERY: int = 0x04
 ELEM_HOUR_HAND: int = 0x05
+ELEM_HOUR_TENS: int = 0x06
+ELEM_HOUR_UNITS: int = 0x07
 ELEM_MINUTE_HAND: int = 0x08
+ELEM_MINUTE_TENS: int = 0x09
+ELEM_MINUTE_UNITS: int = 0x0A
+ELEM_SECOND_HAND: int = 0x0B
+ELEM_SECOND_TENS: int = 0x0C
+ELEM_SECOND_UNITS: int = 0x0D
+ELEM_COLON_BLINK: int = 0x0E
 ELEM_WEEKDAY: int = 0x10
-ELEM_DATE_SMALL: int = 0x12
-ELEM_DIGITS_LARGE: int = 0x14
+ELEM_MONTH: int = 0x12
+ELEM_DATE_SMALL: int = ELEM_MONTH  # backward-compatible alias
+ELEM_DAY: int = 0x14
+ELEM_DIGITS_LARGE: int = ELEM_DAY  # backward-compatible alias
 ELEM_HEART_RATE: int = 0x15
 ELEM_STEPS: int = 0x16
 ELEM_PREVIEW: int = 0x1B

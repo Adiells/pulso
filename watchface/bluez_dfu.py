@@ -541,10 +541,47 @@ class BlueZDFUTransport:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import subprocess
+
+    from watchface.digital import ACCENT_PALETTES, build_digital_tech_dashboard
+
     parser = argparse.ArgumentParser(
         description="Safe Realtek 0x2799 watchface uploader over BlueZ D-Bus"
     )
-    parser.add_argument("package", type=Path, help="Path to 0x2799 watchface .bin")
+    parser.add_argument(
+        "package",
+        type=Path,
+        nargs="?",
+        default=None,
+        help="Path to 0x2799 watchface .bin (omit if using --digital)",
+    )
+    parser.add_argument(
+        "--digital",
+        action="store_true",
+        help="Compile Option A pure-digital Tech Dashboard in memory and upload",
+    )
+    parser.add_argument(
+        "--accent",
+        choices=tuple(sorted(ACCENT_PALETTES)),
+        default="cyan",
+        help="Accent palette when using --digital (default: cyan)",
+    )
+    parser.add_argument(
+        "--locale",
+        choices=("pt", "en"),
+        default="pt",
+        help="Weekday locale when using --digital (default: pt)",
+    )
+    parser.add_argument(
+        "--no-seconds",
+        action="store_true",
+        help="Omit live :SS badge when using --digital",
+    )
+    parser.add_argument(
+        "--pause-watchd",
+        action="store_true",
+        help="Automatically pause watchd before --live DFU and resume in finally",
+    )
     parser.add_argument(
         "--live",
         action="store_true",
@@ -557,10 +594,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    pkg = args.package.read_bytes()
+    if args.digital:
+        pkg = build_digital_tech_dashboard(
+            accent=args.accent,
+            weekday_locale=args.locale,
+            include_seconds=not args.no_seconds,
+        )
+        pkg_label = f"digital:{args.accent}:{args.locale}"
+    elif args.package is not None:
+        pkg = args.package.read_bytes()
+        pkg_label = str(args.package)
+    else:
+        parser.error("provide a package .bin path or pass --digital")
+        return 2
+
     audit = validate_package(pkg)
     print(
-        f"Package: {args.package} ({len(pkg)} B) | valid={audit.valid} "
+        f"Package: {pkg_label} ({len(pkg)} B) | valid={audit.valid} "
         f"| ic_type=0x{audit.ic_type:02x} | image_id=0x{audit.image_id:04x}"
     )
     for w in audit.warnings:
@@ -593,6 +643,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    paused = False
+    if args.pause_watchd:
+        subprocess.run([sys.executable, "-m", "watchctl.cli", "pause"], check=False)
+        paused = True
+        time.sleep(3.5)
+
     transport = BlueZDFUTransport(mac=args.mac)
     try:
         print(f"Connecting to {args.mac}...")
@@ -613,6 +669,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     finally:
         transport.disconnect()
+        if paused:
+            time.sleep(2.0)
+            subprocess.run([sys.executable, "-m", "watchctl.cli", "resume"], check=False)
 
 
 if __name__ == "__main__":

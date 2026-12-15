@@ -175,6 +175,31 @@ Each descriptor is **64 bytes (`0x40`)**:
 | 10 | `0x01` | Static layer: clock center pin ring | `(115, 137)` | `10×10` | `10×10` | 1 | RLE | `0x0D186` | `204B` | Center = `(120, 142)` |
 | 11 | `0x1B` | **Preview Thumbnail** (watch selector UI) | `(0, 0)` | `168×200` | `168×200` | 1 | RLE | `0x0D492` | `12,520B` | Rounded bezel, hub at `(83.5, 99.5)` |
 
+### 4.3.1 Complete Hardware-Verified Digital & Telemetry Element Type Table (`fw 1.23.97`)
+
+Confirmed live via [`tools/probe_widgets.py`](../tools/probe_widgets.py) on `D9:7A:7B:CD:A0:10`:
+
+| `element_type` | Constant | Role | Frames | Behavior |
+| --- | --- | --- | ---: | --- |
+| `0x01` | `ELEM_STATIC` | Static background / icon / overlay | 1 | Drawn as-is (`0x0000` transparent on overlays) |
+| `0x04` | `ELEM_BATTERY` | Battery percentage (`0..100`) | 10 (`0..9`) | Multi-digit (2–3 digits, e.g. `90`) |
+| `0x05` | `ELEM_HOUR_HAND` | Analog Hour Hand | 1 (RAW) | Rotated around `extra1=(pivot_x, pivot_y)` |
+| `0x06` | `ELEM_HOUR_TENS` | Digital Hour Tens (`H1`) | 10 (`0..9`) | Single digit (`0..2`) |
+| `0x07` | `ELEM_HOUR_UNITS` | Digital Hour Units (`H2`) | 10 (`0..9`) | Single digit (`0..9`) |
+| `0x08` | `ELEM_MINUTE_HAND` | Analog Minute Hand | 1 (RAW) | Rotated around `extra1=(pivot_x, pivot_y)` |
+| `0x09` | `ELEM_MINUTE_TENS` | Digital Minute Tens (`M1`) | 10 (`0..9`) | Single digit (`0..5`) |
+| `0x0A` | `ELEM_MINUTE_UNITS` | Digital Minute Units (`M2`) | 10 (`0..9`) | Single digit (`0..9`) |
+| `0x0B` | `ELEM_SECOND_HAND` | Analog Second Hand | 1 (RAW) | Rotated around `extra1=(pivot_x, pivot_y)` |
+| `0x0C` | `ELEM_SECOND_TENS` | Digital Second Tens (`S1`) | 10 (`0..9`) | Single digit (`0..5`), updates every 10s |
+| `0x0D` | `ELEM_SECOND_UNITS` | Digital Second Units (`S2`) | 10 (`0..9`) | Single digit (`0..9`), updates every 1s |
+| `0x0E` | `ELEM_COLON_BLINK` | Blinking time separator (`:`) | 1–2 | Toggles every 1s (frame 0 visible on tick) |
+| `0x10` | `ELEM_WEEKDAY` | Weekday (`SEG..DOM` / `MON..SUN`) | 7 | Requires `extra1=data_offset`, `extra2=total_h<<16` |
+| `0x12` | `ELEM_MONTH` | Month (`01..12`) | 10 (`0..9`) | 2 digits |
+| `0x14` | `ELEM_DAY` | Day of month (`01..31`) | 10 (`0..9`) | 2 digits |
+| `0x15` | `ELEM_HEART_RATE` | Heart rate (`BPM`) | 11 (`0..9,-`) | Up to 3 digits |
+| `0x16` | `ELEM_STEPS` | Step count | 11 (`0..9,-`) | Up to 5 digits |
+| `0x1B` | `ELEM_PREVIEW` | Selector thumbnail | 1 | `168×200` RLE |
+
 ### 4.4 Display Resolution Proof (`240 × 284`)
 
 1. Both analog hands (`0x05`, `0x08`) specify exact rotation pivot **`(120, 142)`** (`0x0078, 0x008E`), and both static hub layers (`#7` `14×14` at `(113, 135)`, `#10` `10×10` at `(115, 137)`) center identically on `(120, 142)` → `2 × 120 = 240`, `2 × 142 = 284`.

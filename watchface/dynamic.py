@@ -59,12 +59,21 @@ from watchface.design import (
 from watchface.packer import (
     ALLOWED_IC_TYPE,
     ALLOWED_IMAGE_ID,
+    ELEM_BATTERY,
+    ELEM_COLON_BLINK,
     ELEM_DATE_SMALL,
     ELEM_DIGITS_LARGE,
     ELEM_HEART_RATE,
     ELEM_HOUR_HAND,
+    ELEM_HOUR_TENS,
+    ELEM_HOUR_UNITS,
     ELEM_MINUTE_HAND,
+    ELEM_MINUTE_TENS,
+    ELEM_MINUTE_UNITS,
     ELEM_PREVIEW,
+    ELEM_SECOND_HAND,
+    ELEM_SECOND_TENS,
+    ELEM_SECOND_UNITS,
     ELEM_STATIC,
     ELEM_STEPS,
     ELEM_WEEKDAY,
@@ -183,11 +192,20 @@ DEFAULT_SAMPLE_STEPS: int = 6420
 
 _ELEMENT_TYPE_NAMES: dict[int, str] = {
     ELEM_STATIC: "STATIC",
+    ELEM_BATTERY: "BATTERY",
     ELEM_HOUR_HAND: "HOUR_HAND",
+    ELEM_HOUR_TENS: "HOUR_TENS",
+    ELEM_HOUR_UNITS: "HOUR_UNITS",
     ELEM_MINUTE_HAND: "MINUTE_HAND",
+    ELEM_MINUTE_TENS: "MINUTE_TENS",
+    ELEM_MINUTE_UNITS: "MINUTE_UNITS",
+    ELEM_SECOND_HAND: "SECOND_HAND",
+    ELEM_SECOND_TENS: "SECOND_TENS",
+    ELEM_SECOND_UNITS: "SECOND_UNITS",
+    ELEM_COLON_BLINK: "COLON_BLINK",
     ELEM_WEEKDAY: "WEEKDAY",
-    ELEM_DATE_SMALL: "DATE_SMALL",
-    ELEM_DIGITS_LARGE: "DIGITS_LARGE",
+    ELEM_DATE_SMALL: "MONTH",
+    ELEM_DIGITS_LARGE: "DAY",
     ELEM_HEART_RATE: "HEART_RATE",
     ELEM_STEPS: "STEPS",
     ELEM_PREVIEW: "PREVIEW",
@@ -631,6 +649,7 @@ def _composite_elements(
     dt: datetime,
     hr: int | None,
     steps: int | None,
+    battery_percent: int = DEFAULT_SAMPLE_BATTERY,
     width: int = WATCH_WIDTH,
     height: int = WATCH_HEIGHT,
 ) -> Image.Image:
@@ -648,6 +667,23 @@ def _composite_elements(
                 canvas.paste(bg, (0, 0))
             else:
                 _blit_colorkey(canvas, elem, 0, elem.x, elem.y)
+        elif etype == ELEM_BATTERY:
+            bat_str = str(max(0, min(100, int(battery_percent))))
+            _blit_digit_string(canvas, elem, bat_str)
+        elif etype == ELEM_HOUR_TENS:
+            _blit_colorkey(canvas, elem, (dt.hour // 10) % elem.frame_count, elem.x, elem.y)
+        elif etype == ELEM_HOUR_UNITS:
+            _blit_colorkey(canvas, elem, (dt.hour % 10) % elem.frame_count, elem.x, elem.y)
+        elif etype == ELEM_MINUTE_TENS:
+            _blit_colorkey(canvas, elem, (dt.minute // 10) % elem.frame_count, elem.x, elem.y)
+        elif etype == ELEM_MINUTE_UNITS:
+            _blit_colorkey(canvas, elem, (dt.minute % 10) % elem.frame_count, elem.x, elem.y)
+        elif etype == ELEM_SECOND_TENS:
+            _blit_colorkey(canvas, elem, (dt.second // 10) % elem.frame_count, elem.x, elem.y)
+        elif etype == ELEM_SECOND_UNITS:
+            _blit_colorkey(canvas, elem, (dt.second % 10) % elem.frame_count, elem.x, elem.y)
+        elif etype == ELEM_COLON_BLINK:
+            _blit_colorkey(canvas, elem, 0, elem.x, elem.y)
         elif etype == ELEM_DATE_SMALL:
             _blit_digit_string(canvas, elem, f"{dt.month:02d}")
         elif etype == ELEM_WEEKDAY:
@@ -685,9 +721,7 @@ def render_dynamic_composite(
 
     Accepts either a full Realtek ``0x2799`` image (1024-byte header +
     ``AA BB CC DD`` payload) or a raw ``AA BB CC DD`` container payload.
-    ``battery_percent`` is accepted for API symmetry with :mod:`watchface.design`.
     """
-    _ = battery_percent  # reserved until a dynamic battery element ID is captured
     sample_dt = dt or DEFAULT_SAMPLE_DT
 
     raw = bytes(pkg_bytes)
@@ -706,6 +740,7 @@ def render_dynamic_composite(
         dt=sample_dt,
         hr=hr,
         steps=steps,
+        battery_percent=battery_percent,
         width=WATCH_WIDTH,
         height=WATCH_HEIGHT,
     )
