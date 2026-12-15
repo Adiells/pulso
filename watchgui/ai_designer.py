@@ -210,3 +210,28 @@ class GeminiWatchfaceDesigner:
         except (KeyError, IndexError, TypeError, binascii.Error, ValueError):
             pass
         raise AIDesignerError("Gemini returned no valid image data")
+
+    def craft_external_image_prompt(
+        self,
+        user_idea: str,
+        api_key: str,
+        *,
+        widget_boxes: list[tuple[str, int, int, int, int]] | None = None,
+        model: str = DEFAULT_BLUEPRINT_MODEL,
+    ) -> str:
+        """Ask Gemini to turn a rough idea into a tailored external image prompt."""
+        geometry = build_web_image_prompt(user_idea, widget_boxes=widget_boxes)
+        meta_prompt = f"""You are an expert AI art prompt engineer. Turn the user's rough idea below (which may be in Portuguese, English, or short keywords) into ONE rich, vivid, copy-paste-ready English image-generation prompt for Gemini Web / Nano Banana, Midjourney, ChatGPT/DALL-E, or Flux.
+The artwork is for an exact 240×284 portrait AMOLED smartwatch background (aspect ratio 240:284, approximately 6:7). It must include a pure #000000 fade across the outer 8 pixels and preserve the exact dark negative-space safe zones listed below so live watch digits remain razor-sharp. The image must contain no text, numbers, clock hands, watch bezels, or UI overlays.
+Output ONLY the final prompt text, with no Markdown fences, introduction, or outro.
+
+Design constraints and rough idea:
+{geometry}"""
+        response = self._post(model, api_key, [{"role": "user", "parts": [{"text": meta_prompt}]}])
+        result = self._text(response).strip()
+        fenced = re.fullmatch(r"```(?:\w+)?\s*(.*?)\s*```", result, flags=re.IGNORECASE | re.DOTALL)
+        if fenced:
+            result = fenced.group(1).strip()
+        if not result:
+            raise AIDesignerError("Gemini returned an empty image prompt")
+        return result

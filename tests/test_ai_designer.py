@@ -146,6 +146,42 @@ class GeminiTests(unittest.TestCase):
             self.assertNotIn(self.KEY, str(caught.exception))
             self.assertIn(str(status), str(caught.exception))
 
+    def test_craft_external_image_prompt_sends_safe_zones_and_cleans_fences(self):
+        seen = {}
+        def handler(request):
+            seen["request"] = request
+            return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "```text\nA cinematic indigo nebula, fading to pure black at the edges.\n```"}]}}]})
+        designer = self.make_designer(handler)
+        prompt = designer.craft_external_image_prompt(
+            "uma nebulosa roxa", self.KEY, widget_boxes=[("time", 10, 20, 30, 15)]
+        )
+        request = seen["request"]
+        self.assertEqual(request.headers["X-Goog-Api-Key"], self.KEY)
+        self.assertNotIn(self.KEY, str(request.url))
+        self.assertEqual(prompt, "A cinematic indigo nebula, fading to pure black at the edges.")
+        payload = json.loads(request.read())
+        meta_prompt = payload["contents"][0]["parts"][0]["text"]
+        self.assertIn("x=5, y=15, width=40, height=25", meta_prompt)
+        for phrase in ("240×284", "#000000", "outer 8 pixels", "English", "NO text", "NO numbers", "NO clock hands", "UI overlays", "Output ONLY"):
+            self.assertIn(phrase, meta_prompt)
+
+    def test_craft_external_image_prompt_rejects_empty_and_redacts_errors(self):
+        empty = self.make_designer(lambda request: httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "  ```\n \n```  "}]}}]}))
+        with self.assertRaises(AIDesignerError):
+            empty.craft_external_image_prompt("stars", self.KEY)
+        bad = self.make_designer(lambda request: httpx.Response(403, json={"error": {"message": f"Denied {self.KEY}"}}))
+        with self.assertRaises(AIDesignerError) as caught:
+            bad.craft_external_image_prompt("stars", self.KEY)
+        self.assertNotIn(self.KEY, str(caught.exception))
+
+
+class StudioWiringTests(unittest.TestCase):
+    def test_prompt_action_and_import_wiring_exist(self):
+        source = Path(__file__).parents[1] / "watchgui" / "views" / "studio.py"
+        text = source.read_text(encoding="utf8")
+        for phrase in ("craft_external_image_prompt", "compute_widget_boxes", "Craft Image Prompt (AI)", "self._crafted_prompt_box.set_visible(False)", "AI prompt ready & copied to clipboard!", "Copy Prompt", "Import Generated Image…", "self._on_choose_photo_clicked(_btn)"):
+            self.assertIn(phrase, text)
+
 
 if __name__ == "__main__":
     unittest.main()

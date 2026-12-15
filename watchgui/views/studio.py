@@ -1660,6 +1660,43 @@ class StudioView(Gtk.ScrolledWindow):
         secondary_box.append(self._wall_btn)
         actions_box.append(secondary_box)
 
+        self._craft_prompt_btn = Gtk.Button(label="Craft Image Prompt (AI)")
+        self._craft_prompt_btn.set_tooltip_text("Use Gemini (API key) to write a tailored English prompt for external image generators")
+        self._craft_prompt_btn.connect("clicked", self._on_craft_prompt_clicked)
+        actions_box.append(self._craft_prompt_btn)
+
+        self._crafted_prompt_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self._crafted_prompt_box.add_css_class("card")
+        self._crafted_prompt_box.set_margin_top(4)
+        self._crafted_prompt_box.set_margin_bottom(4)
+        self._crafted_prompt_box.set_margin_start(8)
+        self._crafted_prompt_box.set_margin_end(8)
+        self._crafted_prompt_box.set_visible(False)
+        self._crafted_prompt_view = Gtk.TextView()
+        self._crafted_prompt_view.set_editable(False)
+        self._crafted_prompt_view.set_cursor_visible(False)
+        self._crafted_prompt_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self._crafted_prompt_view.set_top_margin(10)
+        self._crafted_prompt_view.set_bottom_margin(10)
+        self._crafted_prompt_view.set_left_margin(10)
+        self._crafted_prompt_view.set_right_margin(10)
+        prompt_scroll = Gtk.ScrolledWindow()
+        prompt_scroll.set_min_content_height(110)
+        prompt_scroll.set_max_content_height(180)
+        prompt_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        prompt_scroll.set_child(self._crafted_prompt_view)
+        self._crafted_prompt_box.append(prompt_scroll)
+        prompt_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        prompt_actions.set_homogeneous(True)
+        self._copy_crafted_prompt_btn = Gtk.Button(label="Copy Prompt")
+        self._copy_crafted_prompt_btn.connect("clicked", self._on_copy_crafted_prompt_clicked)
+        self._import_crafted_image_btn = Gtk.Button(label="Import Generated Image…")
+        self._import_crafted_image_btn.connect("clicked", self._on_import_crafted_image_clicked)
+        prompt_actions.append(self._copy_crafted_prompt_btn)
+        prompt_actions.append(self._import_crafted_image_btn)
+        self._crafted_prompt_box.append(prompt_actions)
+        actions_box.append(self._crafted_prompt_box)
+
         self._ai_status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._ai_status_row.set_margin_top(4)
         self._ai_status_row.set_visible(False)
@@ -1783,6 +1820,7 @@ class StudioView(Gtk.ScrolledWindow):
                 self._gen_btn: "Generate a complete new watchface layout from your prompt",
                 self._refine_btn: "Adjust the watchface currently on screen using your prompt",
                 self._wall_btn: "Generate a 240×284 AI wallpaper behind the current digits",
+                self._craft_prompt_btn: "Use Gemini (API key) to write a tailored English prompt for external image generators",
             }
             for button, tip in tooltips.items():
                 button.set_tooltip_text(
@@ -1793,7 +1831,7 @@ class StudioView(Gtk.ScrolledWindow):
 
     def _set_ai_busy(self, busy: bool, message: str = "", *, is_error: bool = False) -> None:
         self._ai_busy = busy
-        for button in (self._gen_btn, self._refine_btn, self._wall_btn):
+        for button in (self._gen_btn, self._refine_btn, self._wall_btn, self._craft_prompt_btn):
             button.set_sensitive(not busy)
         if busy:
             self._ai_spinner.set_visible(True)
@@ -1927,6 +1965,38 @@ class StudioView(Gtk.ScrolledWindow):
             self._toast("Wallpaper generated and applied")
 
         self._run_ai_job("Generate wallpaper", _work, _success)
+
+    def _on_craft_prompt_clicked(self, _btn: Gtk.Button) -> None:
+        idea = self._require_idea()
+        if idea is None:
+            return
+        try:
+            boxes = compute_widget_boxes(WatchfaceBlueprint.from_dict(copy.deepcopy(self._bp)))
+        except Exception:  # noqa: BLE001
+            boxes = []
+
+        def _work(key: str, prefs: dict[str, Any]) -> str:
+            return GeminiWatchfaceDesigner().craft_external_image_prompt(
+                idea,
+                key,
+                widget_boxes=boxes,
+                model=prefs.get("blueprint_model", DEFAULT_BLUEPRINT_MODEL),
+            )
+
+        def _success(prompt: str) -> None:
+            self._crafted_prompt_view.get_buffer().set_text(prompt)
+            self._crafted_prompt_box.set_visible(True)
+            self._copy_to_clipboard(prompt, "AI prompt ready & copied to clipboard!")
+
+        self._run_ai_job("Craft image prompt", _work, _success)
+
+    def _on_copy_crafted_prompt_clicked(self, _btn: Gtk.Button) -> None:
+        buffer = self._crafted_prompt_view.get_buffer()
+        start, end = buffer.get_bounds()
+        self._copy_to_clipboard(buffer.get_text(start, end, False), "Copied AI image prompt!")
+
+    def _on_import_crafted_image_clicked(self, _btn: Gtk.Button) -> None:
+        self._on_choose_photo_clicked(_btn)
 
     # -- Web prompt builder --------------------------------------------------
 
