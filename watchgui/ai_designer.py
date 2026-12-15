@@ -1,0 +1,166 @@
+"""Offline-testable Gemini helpers and English prompts for watchface design."""
+
+from __future__ import annotations
+
+import json
+import re
+import base64
+import binascii
+from typing import Any, Callable
+
+import httpx
+
+DEFAULT_BLUEPRINT_MODEL = "gemini-2.5-flash"
+AVAILABLE_BLUEPRINT_MODELS = ("gemini-2.5-flash", "gemini-2.5-pro")
+DEFAULT_IMAGE_MODEL = "gemini-2.5-flash-image"
+AVAILABLE_IMAGE_MODELS = ("gemini-2.5-flash-image", "gemini-3.1-flash-image", "gemini-3-pro-image")
+_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+
+class AIDesignerError(RuntimeError):
+    """A sanitized error from generation, parsing, or blueprint validation."""
+
+
+def build_web_blueprint_prompt(user_idea: str, *, current_blueprint: dict | None = None, locale: str = "pt") -> str:
+    task = "Refine the supplied current_blueprint according to the new idea." if current_blueprint is not None else "Create a new watchface blueprint."
+    refine = "\nCurrent blueprint JSON:\n" + json.dumps(current_blueprint, ensure_ascii=False, indent=2) if current_blueprint is not None else ""
+    return f"""You are designing a production-ready WearPro c63C2 smartwatch face. {task}
+Canvas is exactly 240x284 pixels (portrait). Return ONLY one raw valid JSON object, without Markdown fences or commentary.
+Use this exact WatchfaceBlueprint JSON schema: {{"width":240,"height":284,"locale":"{locale}","widgets":[{{"type":"time_hour|time_minute|time_second|date_day|date_month|weekday|battery|heart_rate|steps|image|text","x":0,"y":0,"w":1,"h":1}}]}}.
+Coordinates and sizes are integers in pixels. Use at most 14 widgets. Every widget must fit inside the canvas and widgets must have zero bounding-box overlap. Reserve space for live data; do not render text into image/background widgets. Bounding-box width multipliers: date_day and date_month each require 2*w; battery and heart_rate each require 3*w; steps requires 5*w, where w is the single digit glyph width. Check the full expanded bounds when positioning widgets. Keep the design legible on a 240x284 AMOLED display.
+User idea: {user_idea.strip()}{refine}"""
+
+
+def build_web_image_prompt(user_idea: str, *, widget_boxes: list[tuple[str, int, int, int, int]] | None = None) -> str:
+    safe = []
+    for name, x, y, w, h in widget_boxes or []:
+        safe.append(f"{name}: x={max(0, int(x)-5)}, y={max(0, int(y)-5)}, width={int(w)+10}, height={int(h)+10} pixels")
+    zones = "\n".join(f"- Keep this area dark and visually quiet for sharp live digits: {box}" for box in safe) or "- Keep the central and lower areas uncluttered with broad dark negative space for live watch data."
+    return f"""Create a premium background artwork for a 240x284 portrait AMOLED smartwatch display (aspect ratio 240x284, approximately 6:7). This is artwork only, edge-to-edge, with a pure #000000 outer 8px bezel fade. Preserve these exact dark negative-space safe zones so live digits remain razor-sharp:
+{zones}
+Idea: {user_idea.strip()}
+NO text, NO numbers, NO clock hands, NO watch bezel frame, NO UI elements. High contrast, restrained detail, suitable for an always-on smartwatch background."""
+
+
+def extract_json_object(text: str) -> dict:
+    value = text.strip()
+    match = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", value, flags=re.IGNORECASE | re.DOTALL)
+    if match:
+        value = match.group(1).strip()
+    try:
+        result = json.loads(value)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise AIDesignerError("Gemini response was not valid JSON") from None
+    if not isinstance(result, dict):
+        raise AIDesignerError("Gemini response must be a JSON object")
+    return result
+
+
+def _fallback_validate(bp: dict) -> list[str]:
+    errors = []
+    widgets = bp.get("widgets")
+    if bp.get("width") != 240 or bp.get("height") != 284:
+        errors.append("canvas width and height must be 240 and 284")
+    if not isinstance(widgets, list) or len(widgets) > 14:
+        return errors + ["widgets must be a list with at most 14 entries"]
+    expanded = []
+    factors = {"date_day": 2, "date_month": 2, "battery": 3, "heart_rate": 3, "steps": 5}
+    for i, item in enumerate(widgets):
+        try:
+            x, y, w, h = (int(item[k]) for k in ("x", "y", "w", "h"))
+            w *= factors.get(item.get("type"), 1)
+        except (TypeError, KeyError, ValueError):
+            errors.append(f"widget {i} requires integer x, y, w, h")
+            continue
+        if w <= 0 or h <= 0 or x < 0 or y < 0 or x + w > 240 or y + h > 284:
+            errors.append(f"widget {i} lies outside canvas or has non-positive size")
+        for ox, oy, ow, oh, j in expanded:
+            if x < ox + ow and ox < x + w and y < oy + oh and oy < y + h:
+                errors.append(f"widgets {j} and {i} overlap")
+        expanded.append((x, y, w, h, i))
+    return errors
+
+
+class GeminiWatchfaceDesigner:
+    def __init__(self, *, client: httpx.Client | None = None, timeout: float = 30.0):
+        self._client = client
+        self._timeout = timeout
+
+    def _post(self, model: str, api_key: str, contents: list[dict], *, generation_config: dict | None = None):
+        payload: dict[str, Any] = {"contents": contents}
+        if generation_config:
+            payload["generationConfig"] = generation_config
+        client = self._client or httpx.Client(timeout=self._timeout)
+        own_client = self._client is None
+        try:
+            response = client.post(_ENDPOINT.format(model=model), headers={"X-Goog-Api-Key": api_key, "Content-Type": "application/json"}, json=payload)
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPStatusError as exc:
+            raise AIDesignerError(f"Gemini request failed (HTTP {exc.response.status_code})") from None
+        except (httpx.HTTPError, ValueError):
+            raise AIDesignerError("Gemini request failed") from None
+        finally:
+            if own_client:
+                client.close()
+
+    @staticmethod
+    def _text(response: dict) -> str:
+        try:
+            return "".join(p.get("text", "") for p in response["candidates"][0]["content"]["parts"] if isinstance(p.get("text"), str))
+        except (KeyError, IndexError, TypeError):
+            raise AIDesignerError("Gemini returned no text content") from None
+
+    def test_api_key(self, api_key: str, model: str = DEFAULT_BLUEPRINT_MODEL) -> tuple[bool, str]:
+        try:
+            self._post(model, api_key, [{"role": "user", "parts": [{"text": "Reply with OK."}]}], generation_config={"maxOutputTokens": 4})
+            return True, "API key is valid"
+        except AIDesignerError as exc:
+            return False, str(exc)
+
+    def _validated(self, initial: dict, api_key: str, model: str, validator: Callable[[dict], list[str]] | None) -> dict:
+        check = validator or _fallback_validate
+        try:
+            errors = check(initial)
+        except Exception:
+            raise AIDesignerError("Blueprint validation failed") from None
+        if not errors:
+            return initial
+        safe_errors = [str(error).replace(api_key, "[redacted]") if api_key else str(error) for error in errors]
+        repair_prompt = "Repair this WatchfaceBlueprint JSON. Return only the corrected raw JSON. Validation errors:\n" + "\n".join(safe_errors) + "\nInvalid JSON:\n" + json.dumps(initial, ensure_ascii=False)
+        repaired = extract_json_object(self._text(self._post(model, api_key, [{"role": "user", "parts": [{"text": repair_prompt}]}], generation_config={"responseMimeType": "application/json"})))
+        try:
+            errors = check(repaired)
+        except Exception:
+            raise AIDesignerError("Blueprint validation failed after repair") from None
+        if errors:
+            safe_errors = [str(error).replace(api_key, "[redacted]") if api_key else str(error) for error in errors]
+            raise AIDesignerError("Gemini blueprint failed validation after repair: " + "; ".join(safe_errors))
+        return repaired
+
+    def generate_blueprint(self, user_idea: str, api_key: str, *, model: str = DEFAULT_BLUEPRINT_MODEL, validator=None, locale: str = "pt") -> dict:
+        prompt = build_web_blueprint_prompt(user_idea, locale=locale)
+        response = self._post(model, api_key, [{"role": "user", "parts": [{"text": prompt}]}], generation_config={"responseMimeType": "application/json"})
+        return self._validated(extract_json_object(self._text(response)), api_key, model, validator)
+
+    def refine_blueprint(self, current_blueprint: dict, instruction: str, api_key: str, *, model: str = DEFAULT_BLUEPRINT_MODEL, validator=None) -> dict:
+        prompt = build_web_blueprint_prompt(instruction, current_blueprint=current_blueprint)
+        response = self._post(model, api_key, [{"role": "user", "parts": [{"text": prompt}]}], generation_config={"responseMimeType": "application/json"})
+        return self._validated(extract_json_object(self._text(response)), api_key, model, validator)
+
+    def generate_background_image(self, user_idea: str, api_key: str, *, widget_boxes=None, model: str = DEFAULT_IMAGE_MODEL) -> tuple[bytes, str]:
+        prompt = build_web_image_prompt(user_idea, widget_boxes=widget_boxes)
+        response = self._post(model, api_key, [{"role": "user", "parts": [{"text": prompt}]}])
+        try:
+            parts = response["candidates"][0]["content"]["parts"]
+            for part in parts:
+                data = part.get("inlineData", part.get("inline_data"))
+                if data:
+                    raw = base64.b64decode(data["data"], validate=True)
+                    mime = data.get("mimeType", data.get("mime_type", "image/png"))
+                    if not raw:
+                        break
+                    return raw, mime
+        except (KeyError, IndexError, TypeError, binascii.Error, ValueError):
+            pass
+        raise AIDesignerError("Gemini returned no valid image data")
