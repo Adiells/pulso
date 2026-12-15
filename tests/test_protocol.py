@@ -262,7 +262,7 @@ class GoldenFrameCodecTests(unittest.TestCase):
         frame = encode_frame(
             0x06,
             0x60,
-            bytes((DEFAULT_NOTIFY_APP_TYPE,))
+            bytes((0x07,))
             + CAPTURED_NOTIFICATION_TEXT.encode("utf-16le"),
             seq=0x77,
         )
@@ -577,7 +577,9 @@ class NotificationTests(unittest.TestCase):
             _notification_text(build_notification("", "Message")), "Message"
         )
         self.assertEqual(_notification_text(build_notification("", "")), "")
-        self.assertEqual(_value(build_notification("", "")), b"\x07")
+        self.assertEqual(
+            _value(build_notification("", "")), bytes((DEFAULT_NOTIFY_APP_TYPE,))
+        )
 
     def test_default_truncation_to_67_chars_with_ellipsis(self) -> None:
         title = "Reunião de planejamento"
@@ -966,7 +968,9 @@ class DaemonRpcTests(DaemonRpcTestBase):
     def test_notify_default_app_type(self) -> None:
         code, _, err = self.run_cli("notify", "T", "M")
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.calls("notify"), [("notify", "T", "M", 7)])
+        self.assertEqual(
+            self.calls("notify"), [("notify", "T", "M", DEFAULT_NOTIFY_APP_TYPE)]
+        )
 
     def test_sync_time_round_trip(self) -> None:
         code, out, err = self.run_cli("sync-time")

@@ -67,8 +67,9 @@ MIN_FRAME_SIZE = L1_HEADER_SIZE + L2_HEADER_SIZE  # 13 bytes
 #: Single-packet ATT write payload capacity on c63C2 (ATT MTU 247 - 3 header bytes).
 ATT_PAYLOAD_MTU = 244
 
-#: Verified WhatsApp notification app type observed on hardware.
-DEFAULT_NOTIFY_APP_TYPE = 0x07
+#: Neutral/generic notification app type selected by live icon test on hardware
+#: (0x07 was WhatsApp in the Android capture; 0x02 renders a clean message icon).
+DEFAULT_NOTIFY_APP_TYPE = 0x02
 #: Default maximum character length matching WearPro capture truncation.
 DEFAULT_NOTIFY_MAX_CHARS = 67
 

@@ -299,7 +299,7 @@ class NotifyTests(CliTestBase):
                 "args": {
                     "title": "Meeting",
                     "message": "Stand-up in 5 minutes",
-                    "app_type": 7,
+                    "app_type": 2,
                 },
             },
         )
@@ -477,7 +477,7 @@ class RunTests(CliTestBase):
         request = self.only_request()
         self.assertEqual(request["cmd"], "notify")
         self.assertEqual(request["args"]["title"], "OK")
-        self.assertEqual(request["args"]["app_type"], 7)
+        self.assertEqual(request["args"]["app_type"], 2)
         self.assertIn("print", request["args"]["message"])
         self.assertIn("(0.", request["args"]["message"])
 
