@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=WatchCtl
+Comment=Control WearPro c63C2 smartwatch and customize watchfaces
+Exec=watchgui
+Icon=watchgui
+Terminal=false
+Type=Application
+Categories=Utility;Settings;GTK;
+StartupWMClass=io.github.teste_watch.watchgui

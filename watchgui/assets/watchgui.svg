@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="128" height="128" viewBox="0 0 128 128">
+  <title>WatchCtl</title>
+  <desc>Smartwatch bezel with cyan corner ticks and a 09:05 digital clock</desc>
+
+  <!-- Watch straps -->
+  <rect x="46" y="4"  width="36" height="22" rx="6" fill="#0B0F17"/>
+  <rect x="46" y="102" width="36" height="22" rx="6" fill="#0B0F17"/>
+
+  <!-- Bezel -->
+  <rect x="14" y="18" width="100" height="92" rx="22"
+        fill="#0B0F17" stroke="#000000" stroke-width="4"/>
+
+  <!-- AMOLED screen -->
+  <rect x="24" y="28" width="80" height="72" rx="12" fill="#000000"/>
+
+  <!-- Cyan corner ticks -->
+  <path d="M30 46 V38 Q30 32 36 32 H44" fill="none"
+        stroke="#00E5FF" stroke-width="4" stroke-linecap="round"/>
+  <path d="M84 32 H92 Q98 32 98 38 V46" fill="none"
+        stroke="#00E5FF" stroke-width="4" stroke-linecap="round"/>
+  <path d="M98 82 V90 Q98 96 92 96 H84" fill="none"
+        stroke="#00E5FF" stroke-width="4" stroke-linecap="round"/>
+  <path d="M44 96 H36 Q30 96 30 90 V82" fill="none"
+        stroke="#00E5FF" stroke-width="4" stroke-linecap="round"/>
+
+  <!-- Digital clock bars: 09:05 (single line, 12x24 digits) -->
+  <g fill="#00E5FF">
+    <!-- 0 @32 -->
+    <rect x="32" y="52" width="4" height="24" rx="2"/>
+    <rect x="40" y="52" width="4" height="24" rx="2"/>
+    <rect x="32" y="52" width="12" height="4" rx="2"/>
+    <rect x="32" y="72" width="12" height="4" rx="2"/>
+    <!-- 9 @47 -->
+    <rect x="47" y="52" width="4" height="14" rx="2"/>
+    <rect x="55" y="52" width="4" height="24" rx="2"/>
+    <rect x="47" y="52" width="12" height="4" rx="2"/>
+    <rect x="47" y="62" width="12" height="4" rx="2"/>
+    <!-- : @62 -->
+    <rect x="62" y="56" width="4" height="4" rx="2"/>
+    <rect x="62" y="68" width="4" height="4" rx="2"/>
+    <!-- 0 @69 -->
+    <rect x="69" y="52" width="4" height="24" rx="2"/>
+    <rect x="77" y="52" width="4" height="24" rx="2"/>
+    <rect x="69" y="52" width="12" height="4" rx="2"/>
+    <rect x="69" y="72" width="12" height="4" rx="2"/>
+    <!-- 5 @84 -->
+    <rect x="84" y="52" width="4" height="14" rx="2"/>
+    <rect x="92" y="62" width="4" height="14" rx="2"/>
+    <rect x="84" y="52" width="12" height="4" rx="2"/>
+    <rect x="84" y="62" width="12" height="4" rx="2"/>
+    <rect x="84" y="72" width="12" height="4" rx="2"/>
+  </g>
+</svg>

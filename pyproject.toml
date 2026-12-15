@@ -20,9 +20,11 @@ dev = ["pytest>=7"]
 [project.scripts]
 watchctl = "watchctl.cli:main"
 watchd = "watchctl.daemon:main"
+watchgui = "watchgui.app:main"
+watchgui-tray = "watchgui.tray:main"
 
 [tool.setuptools.packages.find]
-include = ["watchctl*", "watchface*"]
+include = ["watchctl*", "watchface*", "watchgui*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
