@@ -1,23 +1,24 @@
 """Pure-digital Arch-Manjaro Cyan Tech Dashboard watchface builder (Option A).
 
-Compiles a 100% digital ``240x284`` watchface (ZERO analog hands!) for the
-WearPro ``c63C2`` (Realtek RTL8762D, ``ic_type = 0x09``, ``image_id = 0x2799``)
-using every digital widget ID confirmed live on ``fw 1.23.97``:
+Reproduces the exact ``240x284`` Arch-Manjaro Tech Dashboard design from
+:mod:`watchface.design` (supersampled corner brackets, top bar with ``[24H]``
+chip, massive tabular ``HH:MM`` with dotted-zero JetBrains Mono and blinking
+cyan colon, seconds ruler + floating ``:SS``, left chamfered ``BAT`` card, and
+right split chamfered ``STEPS`` / ``BPM`` card with bars & ECG pulse glyphs)
+using 100% hardware-verified live WearPro ``AA BB CC DD`` digital widgets
+(``image_id = 0x2799``, ``ic_type = 0x09``, ZERO analog hands):
 
-* ``0x01`` — Pure AMOLED ``#000000`` tech chrome background with cyan brackets,
-  top bar, seconds calibration ruler, and chamfered ``BPM`` / ``PASSOS`` cards.
+* ``0x01`` — Supersampled ``240x284`` AMOLED ``#000000`` chrome background.
 * ``0x10`` — Live weekday (``SEG..DOM`` PT-BR or ``MON..SUN`` EN, 7 frames).
-* ``0x14`` + ``0x12`` — Live ``DD/MM`` date (sharing one 10-frame cyan digit blob).
-* ``0x04`` — Live battery percentage ``0..100`` (10-frame ice-white digit blob).
+* ``0x14`` + ``0x12`` — Live ``DD/MM`` date in cool slate (shared 10-frame blob).
 * ``0x06``, ``0x07``, ``0x09``, ``0x0A`` — Giant ``HH`` / ``MM`` hero digits
-  (``44x78`` px each, sharing ONE 10-frame RLE blob via ``shared_blob_index``).
-* ``0x0E`` — Blinking electric-cyan ``:`` separator (``16x78`` px, 2 frames).
-* ``0x0C`` + ``0x0D`` — Live ``SS`` seconds digits (``14x20`` px, sharing ONE
-  10-frame cyan RLE blob).
-* ``0x15`` + ``0x16`` — Live heart rate (``BPM``) & steps (``PASSOS``), sharing
-  ONE 11-frame (``0..9``, ``-``) RLE blob.
-* ``0x1B`` — Crisp ``168x200`` preview thumbnail composited directly from the
-  packed digital layers.
+  (``44x68`` px, ``font_size=73``, sharing ONE 10-frame RLE blob).
+* ``0x0E`` — Blinking electric-cyan ``:`` separator (``24x68`` px, 2 frames).
+* ``0x0C`` + ``0x0D`` — Live floating cyan ``:SS`` seconds (shared 10-frame blob).
+* ``0x04`` — Live battery percentage ``0..100`` inside left ``BAT`` card.
+* ``0x16`` + ``0x15`` — Live ``STEPS`` and ``BPM`` inside right split card
+  (sharing ONE 11-frame ``0..9``, ``-`` RLE blob).
+* ``0x1B`` — Crisp ``168x200`` selector preview thumbnail.
 
 Nothing in this module touches Bluetooth or talks to hardware.
 """
@@ -33,16 +34,24 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from watchface.design import _chamfer_pts, load_font
+from watchface.design import (
+    DEFAULT_THEME,
+    WatchfaceSpec,
+    WatchfaceTheme,
+    _cap_height,
+    _draw_spaced,
+    _Shapes,
+    _spaced_width,
+    _static_shapes,
+    layout as design_layout,
+    load_font,
+)
 from watchface.dynamic import (
-    AMBER,
     BLACK,
     CYAN,
     DEFAULT_SAMPLE_BATTERY,
     DEFAULT_SAMPLE_HR,
     DEFAULT_SAMPLE_STEPS,
-    DIM_CYAN,
-    GRAPHITE,
     ICE_WHITE,
     SLATE,
     WEEKDAY_LABELS_EN,
@@ -98,50 +107,52 @@ __all__ = [
 RGB = tuple[int, int, int]
 
 ACCENT_PALETTES: dict[str, tuple[RGB, RGB]] = {
-    "cyan": ((0, 229, 255), (0, 122, 140)),
-    "manjaro": ((53, 191, 92), (24, 102, 48)),
-    "amber": ((255, 179, 0), (140, 96, 0)),
-    "mono": ((244, 248, 255), (120, 130, 145)),
+    "cyan": ((0, 229, 255), (0, 150, 168)),
+    "manjaro": ((53, 191, 92), (26, 118, 56)),
+    "amber": ((255, 179, 0), (168, 112, 0)),
+    "mono": ((244, 248, 255), (139, 149, 165)),
 }
 
-CARD_FILL: RGB = (6, 9, 15)  # #06090F subtle dark card fill (non-zero opaque)
-DEFAULT_DIGITAL_SAMPLE_DT: datetime = datetime(2026, 12, 15, 23, 57, 42)
+DEFAULT_DIGITAL_SAMPLE_DT: datetime = datetime(2026, 12, 15, 9, 5, 12)
 
-# Verified non-overlapping geometry on 240x284 AMOLED display:
-# Top status bar (y = 14..38)
-WD_POS: tuple[int, int] = (26, 18)
-WD_SIZE: tuple[int, int] = (30, 16)
-DAY_POS: tuple[int, int] = (61, 18)
-SLASH_X: int = 84
-MONTH_POS: tuple[int, int] = (92, 18)
-SMALL_DIGIT_SIZE: tuple[int, int] = (11, 16)
-BAT_POS: tuple[int, int] = (174, 18)
-BAT_PCT_X: int = 209
+# Verified pixel-exact non-overlapping geometry derived from watchface.design.layout(240, 284):
+# Top bar (y = 19..35, divider at y = 42)
+WD_POS: tuple[int, int] = (27, 20)
+WD_SIZE: tuple[int, int] = (28, 14)
+DAY_POS: tuple[int, int] = (60, 20)
+SLASH_X: int = 79
+MONTH_POS: tuple[int, int] = (86, 20)
+DATE_DIGIT_SIZE: tuple[int, int] = (9, 14)
 
-# Hero digital HH:MM (y = 62..140; total width 212px, symmetric 14px margins)
+# Hero digital HH:MM (exact design.py scale: font_size=73, centered on 240px)
 HERO_W: int = 44
-HERO_H: int = 78
-HERO_Y: int = 62
-H1_POS: tuple[int, int] = (14, HERO_Y)
-H2_POS: tuple[int, int] = (62, HERO_Y)
-COLON_W: int = 16
-COLON_POS: tuple[int, int] = (112, HERO_Y)
-M1_POS: tuple[int, int] = (134, HERO_Y)
-M2_POS: tuple[int, int] = (182, HERO_Y)
+HERO_H: int = 68
+HERO_Y: int = 50
+H1_POS: tuple[int, int] = (17, HERO_Y)
+H2_POS: tuple[int, int] = (61, HERO_Y)
+COLON_W: int = 24
+COLON_POS: tuple[int, int] = (108, HERO_Y)
+M1_POS: tuple[int, int] = (135, HERO_Y)
+M2_POS: tuple[int, int] = (179, HERO_Y)
 
-# Seconds calibration bar + live :SS badge (y = 154..184)
-SEC_W: int = 14
-SEC_H: int = 20
-SEC_Y: int = 159
-S1_POS: tuple[int, int] = (188, SEC_Y)
-S2_POS: tuple[int, int] = (204, SEC_Y)
+# Seconds ruler (y = 123..132) + floating cyan :SS (right-aligned to margin=16 -> x=224)
+SEC_W: int = 10
+SEC_H: int = 17
+SEC_Y: int = 121
+SEC_COLON_X: int = 193
+S1_POS: tuple[int, int] = (203, SEC_Y)
+S2_POS: tuple[int, int] = (214, SEC_Y)
 
-# Bottom chamfered telemetry cards (y = 196..268)
-LEFT_CARD: tuple[int, int, int, int] = (14, 196, 116, 268)
-RIGHT_CARD: tuple[int, int, int, int] = (124, 196, 226, 268)
-METRIC_SIZE: tuple[int, int] = (14, 22)
-HR_POS: tuple[int, int] = (44, 232)
-STEPS_POS: tuple[int, int] = (140, 232)
+# Left BAT card (16, 148, 112, 262): big live battery percentage + '%'
+BAT_DIGIT_SIZE: tuple[int, int] = (19, 30)
+BAT_POS: tuple[int, int] = (24, 183)  # 3 digits max: [24..81]
+BAT_PCT_X: int = 83
+
+# Right split STEPS / BPM card (120, 148, 224, 262; divider at y = 205)
+METRIC_SIZE: tuple[int, int] = (15, 24)
+STEPS_POS: tuple[int, int] = (128, 177)  # 5 digits max: [128..203]
+HR_POS: tuple[int, int] = (128, 234)  # 3 digits max: [128..173]
+BPM_UNIT_X: int = 178
 
 
 @dataclass(frozen=True)
@@ -153,6 +164,7 @@ class DigitalDashboardConfig:
     accent: str = "cyan"
     weekday_locale: str = "pt"
     weekday_labels: tuple[str, ...] | None = None
+    tag: str = "24H"
     include_seconds: bool = True
     sample_dt: datetime = DEFAULT_DIGITAL_SAMPLE_DT
     sample_hr: int = DEFAULT_SAMPLE_HR
@@ -170,6 +182,26 @@ class DigitalDashboardConfig:
             )
         return ACCENT_PALETTES[key]
 
+    def resolved_theme(self) -> WatchfaceTheme:
+        accent, bracket = self.resolved_colors()
+        return WatchfaceTheme(
+            background=DEFAULT_THEME.background,
+            card=DEFAULT_THEME.card,
+            border=DEFAULT_THEME.border,
+            accent=accent,
+            bracket=bracket,
+            hours=DEFAULT_THEME.hours,
+            minutes=DEFAULT_THEME.minutes,
+            separator=accent,
+            date=DEFAULT_THEME.date,
+            battery_text=DEFAULT_THEME.battery_text,
+            battery_track=DEFAULT_THEME.battery_track,
+            battery_ok=accent,
+            battery_high=DEFAULT_THEME.battery_high,
+            battery_low=DEFAULT_THEME.battery_low,
+            battery_critical=DEFAULT_THEME.battery_critical,
+        )
+
     def resolved_weekday_labels(self) -> tuple[str, ...]:
         if self.weekday_labels is not None:
             if len(self.weekday_labels) != 7:
@@ -185,133 +217,97 @@ class DigitalDashboardConfig:
         raise ValueError(f"unsupported weekday_locale {self.weekday_locale!r}")
 
 
-def _draw_corner_brackets(draw: ImageDraw.ImageDraw, w: int, h: int, color: RGB) -> None:
-    """Draw inset Arch-Manjaro tech corner brackets leaving outer 6px pure black."""
-    m = 6
-    arm = 14
-    t = 2
-    # Top-left
-    draw.rectangle([m, m, m + arm, m + t - 1], fill=color)
-    draw.rectangle([m, m, m + t - 1, m + arm], fill=color)
-    # Top-right
-    draw.rectangle([w - 1 - m - arm, m, w - 1 - m, m + t - 1], fill=color)
-    draw.rectangle([w - 1 - m - t + 1, m, w - 1 - m, m + arm], fill=color)
-    # Bottom-left
-    draw.rectangle([m, h - 1 - m - t + 1, m + arm, h - 1 - m], fill=color)
-    draw.rectangle([m, h - 1 - m - arm, m + t - 1, h - 1 - m], fill=color)
-    # Bottom-right
-    draw.rectangle([w - 1 - m - arm, h - 1 - m - t + 1, w - 1 - m, h - 1 - m], fill=color)
-    draw.rectangle([w - 1 - m - t + 1, h - 1 - m - arm, w - 1 - m, h - 1 - m], fill=color)
-
-
-def _draw_mini_battery_icon(draw: ImageDraw.ImageDraw, x: int, y: int, accent: RGB) -> None:
-    """Draw a tiny crisp battery outline + charge fill bar."""
-    draw.rectangle([x, y + 2, x + 13, y + 11], outline=accent, width=1)
-    draw.rectangle([x + 14, y + 4, x + 15, y + 9], fill=accent)
-    draw.rectangle([x + 2, y + 4, x + 10, y + 9], fill=accent)
-
-
-def _draw_heart_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int, color: RGB) -> None:
-    """Draw a crisp small geometric heart icon for the BPM card."""
-    draw.ellipse([cx - 6, cy - 5, cx, cy + 1], fill=color)
-    draw.ellipse([cx, cy - 5, cx + 6, cy + 1], fill=color)
-    draw.polygon([(cx - 6, cy - 1), (cx + 6, cy - 1), (cx, cy + 6)], fill=color)
-
-
-def _draw_steps_bars_icon(draw: ImageDraw.ImageDraw, x: int, y: int, color: RGB) -> None:
-    """Draw 3 ascending activity bars for the Steps card."""
-    draw.rectangle([x, y + 6, x + 2, y + 11], fill=color)
-    draw.rectangle([x + 4, y + 3, x + 6, y + 11], fill=color)
-    draw.rectangle([x + 8, y, x + 10, y + 11], fill=color)
-
-
 def render_colon_sheet(
     width: int = COLON_W,
     height: int = HERO_H,
     *,
     color: RGB = CYAN,
 ) -> Image.Image:
-    """Render a 2-frame blinking colon sprite sheet (frame 0 = lit dots, frame 1 = blank)."""
+    """Render a 2-frame blinking square-dot colon matching :mod:`watchface.design`."""
     sheet = Image.new("RGB", (width, height * 2), BLACK)
     draw = ImageDraw.Draw(sheet)
     cx = width // 2
-    dot = 5  # 10x10 chamfered tech squares for crisp AMOLED contrast
-    for cy in (int(height * 0.34), int(height * 0.66)):
-        draw.rounded_rectangle(
-            [cx - dot, cy - dot, cx + dot, cy + dot],
-            radius=2,
-            fill=color,
-        )
+    q = 8  # matches design.py round(73 * 0.105) = 8px crisp square dots
+    for frac in (0.31, 0.69):
+        cy = int(height * frac)
+        x0 = cx - q // 2
+        y0 = cy - q // 2
+        draw.rectangle([x0, y0, x0 + q - 1, y0 + q - 1], fill=color)
     return sheet
 
 
 def render_digital_background(config: DigitalDashboardConfig | None = None) -> Image.Image:
-    """Render the static ``240x284`` pure-digital AMOLED tech-dashboard canvas."""
+    """Render the exact ``240x284`` supersampled tech-dashboard chrome from :mod:`watchface.design`."""
     cfg = config or DigitalDashboardConfig()
     if (cfg.width, cfg.height) != (WATCH_WIDTH, WATCH_HEIGHT):
         raise ValueError(
             f"digital dashboard requires {WATCH_WIDTH}x{WATCH_HEIGHT}, got {cfg.width}x{cfg.height}"
         )
 
-    accent, dim_accent = cfg.resolved_colors()
-    w, h = cfg.width, cfg.height
-    img = Image.new("RGB", (w, h), BLACK)
+    th = cfg.resolved_theme()
+    spec = WatchfaceSpec(theme=th, width=cfg.width, height=cfg.height, tag=cfg.tag)
+    lay = design_layout(cfg.width, cfg.height, spec)
+
+    # 1. Exact supersampled vector chrome from watchface.design:
+    # corner brackets, status dot, [24H] box, hairline divider, seconds ruler track+ticks,
+    # left BAT chamfered card + 10-segment LED track, right STEPS/BPM split card + 3-bar & ECG glyphs
+    sh = _Shapes(cfg.width, cfg.height, th.background)
+    _static_shapes(sh, lay, spec)
+
+    # Subtle accent highlight on the leading 3 ticks of the seconds rail (tech visual anchor)
+    rx0, rx1 = lay.ruler_x0, lay.ruler_x1
+    lead_x = rx0 + round((rx1 - rx0) * 0.22)
+    sh.rect(rx0, lay.ruler_y0, lead_x, lay.ruler_y1, th.accent)
+    for k in range(3):
+        x = rx0 + round(k * (rx1 - rx0 - lay.hair) / 12)
+        h = round((6 if k % 3 == 0 else 4) * lay.scale)
+        sh.rect(x, lay.ruler_y0 - h - lay.hair, x + lay.hair, lay.ruler_y0 - lay.hair, th.accent)
+
+    img = sh.finish()
     draw = ImageDraw.Draw(img)
 
-    # 1. Corner brackets (outer 6px remains pure AMOLED #000000)
-    _draw_corner_brackets(draw, w, h, dim_accent)
+    # 2. Static typography matching design.py pixel-for-pixel
+    # Top bar: '/' separator between DD and MM + [24H] badge
+    f_date = load_font("bold", lay.date_font_size)
+    draw.text((SLASH_X, lay.date_baseline_y), "/", font=f_date, fill=th.date, anchor="ls")
 
-    # 2. Top status bar chrome: live dot, DD/MM slash, mini battery + '%'
-    draw.ellipse([16, 23, 21, 28], fill=accent)
-    slash_font = load_font("bold", 14)
-    draw.text((SLASH_X, 17), "/", font=slash_font, fill=dim_accent)
-    _draw_mini_battery_icon(draw, 154, 19, accent)
-    pct_font = load_font("bold", 13)
-    draw.text((BAT_PCT_X, 19), "%", font=pct_font, fill=dim_accent)
+    f_tag = load_font("bold", 10)
+    tx0, ty0, tx1, ty1 = lay.tag_box
+    tw = _spaced_width(f_tag, cfg.tag, 1.0)
+    tag_cap = _cap_height(f_tag)
+    _draw_spaced(
+        draw,
+        (tx0 + tx1 - tw) / 2,
+        round((ty0 + ty1 + tag_cap) / 2),
+        cfg.tag,
+        f_tag,
+        th.date,
+        1.0,
+    )
 
-    # Hairline divider under top bar
-    draw.line([(14, 44), (w - 14, 44)], fill=GRAPHITE, width=1)
-    draw.line([(14, 44), (34, 44)], fill=accent, width=1)
-    draw.line([(w - 34, 44), (w - 14, 44)], fill=accent, width=1)
-
-    # 3. Seconds calibration ruler + chamfered seconds badge (y = 154..184)
-    ruler_y_top = 163
-    ruler_y_bot = 175
-    ruler_x0 = 16
-    ruler_x1 = 162 if cfg.include_seconds else (w - 16)
-    draw.line([(ruler_x0, ruler_y_bot), (ruler_x1, ruler_y_bot)], fill=GRAPHITE, width=1)
-    for idx, x in enumerate(range(ruler_x0, ruler_x1 + 1, 6)):
-        if idx % 5 == 0:
-            draw.line([(x, ruler_y_top), (x, ruler_y_bot)], fill=dim_accent, width=1)
-        else:
-            draw.line([(x, ruler_y_top + 5), (x, ruler_y_bot)], fill=GRAPHITE, width=1)
-    # Bright cyan accent ticks at left edge of ruler
-    draw.rectangle([ruler_x0, ruler_y_top, ruler_x0 + 2, ruler_y_bot], fill=accent)
-
+    # Floating cyan ':' before :SS seconds
     if cfg.include_seconds:
-        sec_box = _chamfer_pts(170, 154, 226, 184, 5)
-        draw.polygon(sec_box, fill=CARD_FILL, outline=GRAPHITE)
-        sec_colon_font = load_font("bold", 16)
-        draw.text((176, 159), ":", font=sec_colon_font, fill=dim_accent)
+        f_sec = load_font("bold", lay.sec_font_size)
+        draw.text((SEC_COLON_X, lay.sec_baseline_y - 1), ":", font=f_sec, fill=th.accent, anchor="ls")
 
-    # 4. Bottom chamfered telemetry cards (BPM + PASSOS)
-    label_font = load_font("bold", 10)
-    is_pt = cfg.weekday_locale.lower().startswith("pt")
-    steps_label = "PASSOS" if is_pt else "STEPS"
+    # Card micro-labels (BAT, STEPS, BPM) + units ('%', '/min', 'POWER')
+    f_label = load_font("bold", lay.label_font_size)
+    pad = 9
+    bx0 = lay.bat_card[0] + pad
+    ix0 = lay.io_card[0] + pad
 
-    # Left card: BPM
-    lx0, ly0, lx1, ly1 = LEFT_CARD
-    draw.polygon(_chamfer_pts(lx0, ly0, lx1, ly1, 7), fill=CARD_FILL, outline=GRAPHITE)
-    draw.line([(lx0 + 7, ly0), (lx0 + 28, ly0)], fill=accent, width=1)
-    _draw_heart_icon(draw, lx0 + 18, ly0 + 14, AMBER)
-    draw.text((lx0 + 30, ly0 + 9), "BPM", font=label_font, fill=SLATE)
+    _draw_spaced(draw, bx0, lay.steps_label_y, "BAT", f_label, th.accent, 1.4)
+    _draw_spaced(draw, ix0, lay.steps_label_y, "STEPS", f_label, th.accent, 1.4)
+    _draw_spaced(draw, ix0, lay.bpm_label_y, "BPM", f_label, th.accent, 1.4)
 
-    # Right card: PASSOS / STEPS
-    rx0, ry0, rx1, ry1 = RIGHT_CARD
-    draw.polygon(_chamfer_pts(rx0, ry0, rx1, ry1, 7), fill=CARD_FILL, outline=GRAPHITE)
-    draw.line([(rx1 - 28, ry0), (rx1 - 7, ry0)], fill=accent, width=1)
-    _draw_steps_bars_icon(draw, rx0 + 12, ry0 + 9, accent)
-    draw.text((rx0 + 28, ry0 + 9), steps_label, font=label_font, fill=SLATE)
+    f_pct = load_font("medium", 15)
+    draw.text((BAT_PCT_X, lay.pct_baseline_y), "%", font=f_pct, fill=th.date, anchor="ls")
+
+    f_status = load_font("bold", 9)
+    _draw_spaced(draw, bx0, lay.status_baseline_y, "POWER", f_status, th.bracket, 1.3)
+
+    f_unit = load_font("medium", 10)
+    draw.text((BPM_UNIT_X, lay.bpm_value_y), "/min", font=f_unit, fill=th.date, anchor="ls")
 
     return img
 
@@ -319,14 +315,14 @@ def render_digital_background(config: DigitalDashboardConfig | None = None) -> I
 def build_digital_elements(
     config: DigitalDashboardConfig | None = None,
 ) -> list[WatchfaceElement]:
-    """Build all WearPro elements for the pure-digital Tech Dashboard (Option A)."""
+    """Build all 15 WearPro elements for the pure-digital Tech Dashboard (Option A)."""
     cfg = config or DigitalDashboardConfig()
-    accent, _dim_accent = cfg.resolved_colors()
+    th = cfg.resolved_theme()
     labels = cfg.resolved_weekday_labels()
 
     elements: list[WatchfaceElement] = []
 
-    # 0. Static AMOLED background (240x284, RLE)
+    # 0. Full-screen static supersampled AMOLED background (240x284, RLE)
     bg_img = render_digital_background(cfg)
     bg_w, bg_h, bg_px = image_to_rgb565_be(bg_img)
     elements.append(
@@ -342,13 +338,13 @@ def build_digital_elements(
         )
     )
 
-    # 1. Weekday (0x10, 7 frames)
+    # 1. Weekday (0x10, 7 frames, ice white)
     wd_sheet = render_weekday_sheet(
         WD_SIZE[0],
         WD_SIZE[1],
         labels=labels,
-        font_size=13,
-        color=WHITE,
+        font_size=12,
+        color=ICE_WHITE,
     )
     _, _, wd_px = image_to_rgb565_be(wd_sheet)
     elements.append(
@@ -364,24 +360,24 @@ def build_digital_elements(
         )
     )
 
-    # 2 & 3. Date DD/MM (0x14 Day + 0x12 Month sharing one 10-frame cyan digit blob)
-    small_cyan_sheet = render_digit_sheet(
-        SMALL_DIGIT_SIZE[0],
-        SMALL_DIGIT_SIZE[1],
-        font_size=14,
-        color=accent,
+    # 2 & 3. Date DD/MM (0x14 Day + 0x12 Month sharing one cool-slate 10-frame blob)
+    date_sheet = render_digit_sheet(
+        DATE_DIGIT_SIZE[0],
+        DATE_DIGIT_SIZE[1],
+        font_size=12,
+        color=SLATE,
         include_dash=False,
     )
-    _, _, small_cyan_px = image_to_rgb565_be(small_cyan_sheet)
+    _, _, date_px = image_to_rgb565_be(date_sheet)
     day_idx = len(elements)
     elements.append(
         WatchfaceElement(
             element_type=ELEM_DAY,
             x=DAY_POS[0],
             y=DAY_POS[1],
-            width=SMALL_DIGIT_SIZE[0],
-            height=SMALL_DIGIT_SIZE[1],
-            rgb565_be=small_cyan_px,
+            width=DATE_DIGIT_SIZE[0],
+            height=DATE_DIGIT_SIZE[1],
+            rgb565_be=date_px,
             frame_count=10,
             compress=cfg.compress,
         )
@@ -391,42 +387,20 @@ def build_digital_elements(
             element_type=ELEM_MONTH,
             x=MONTH_POS[0],
             y=MONTH_POS[1],
-            width=SMALL_DIGIT_SIZE[0],
-            height=SMALL_DIGIT_SIZE[1],
-            rgb565_be=small_cyan_px,
+            width=DATE_DIGIT_SIZE[0],
+            height=DATE_DIGIT_SIZE[1],
+            rgb565_be=date_px,
             frame_count=10,
             compress=cfg.compress,
             shared_blob_index=day_idx,
         )
     )
 
-    # 4. Battery % (0x04, 10-frame ice-white digit blob)
-    bat_sheet = render_digit_sheet(
-        SMALL_DIGIT_SIZE[0],
-        SMALL_DIGIT_SIZE[1],
-        font_size=14,
-        color=ICE_WHITE,
-        include_dash=False,
-    )
-    _, _, bat_px = image_to_rgb565_be(bat_sheet)
-    elements.append(
-        WatchfaceElement(
-            element_type=ELEM_BATTERY,
-            x=BAT_POS[0],
-            y=BAT_POS[1],
-            width=SMALL_DIGIT_SIZE[0],
-            height=SMALL_DIGIT_SIZE[1],
-            rgb565_be=bat_px,
-            frame_count=10,
-            compress=cfg.compress,
-        )
-    )
-
-    # 5, 6, 7, 8. Hero digital clock H1, H2, M1, M2 sharing ONE 44x78x10 RLE blob!
+    # 4, 5, 6, 7. Hero digital HH:MM digits (0x06, 0x07, 0x09, 0x0A sharing ONE RLE blob!)
     hero_sheet = render_digit_sheet(
         HERO_W,
         HERO_H,
-        font_size=68,
+        font_size=73,
         color=ICE_WHITE,
         include_dash=False,
     )
@@ -452,8 +426,8 @@ def build_digital_elements(
             )
         )
 
-    # 9. Blinking electric-cyan ':' separator (0x0E, 2 frames)
-    colon_sheet = render_colon_sheet(COLON_W, HERO_H, color=accent)
+    # 8. Blinking square-dot accent ':' separator (0x0E, 2 frames)
+    colon_sheet = render_colon_sheet(COLON_W, HERO_H, color=th.separator)
     _, _, colon_px = image_to_rgb565_be(colon_sheet)
     elements.append(
         WatchfaceElement(
@@ -468,13 +442,13 @@ def build_digital_elements(
         )
     )
 
-    # 10 & 11. Live seconds S1, S2 (0x0C, 0x0D) sharing one cyan RLE blob
+    # 9 & 10. Floating accent :SS seconds (0x0C, 0x0D sharing one 10-frame blob)
     if cfg.include_seconds:
         sec_sheet = render_digit_sheet(
             SEC_W,
             SEC_H,
-            font_size=18,
-            color=accent,
+            font_size=16,
+            color=th.accent,
             include_dash=False,
         )
         _, _, sec_px = image_to_rgb565_be(sec_sheet)
@@ -505,11 +479,33 @@ def build_digital_elements(
             )
         )
 
-    # 12 & 13. Heart rate (0x15) & Steps (0x16) sharing one 11-frame (0..9, '-') RLE blob
+    # 11. Live Battery % inside left BAT card (0x04, big 19x30 ice-white digits)
+    bat_sheet = render_digit_sheet(
+        BAT_DIGIT_SIZE[0],
+        BAT_DIGIT_SIZE[1],
+        font_size=30,
+        color=ICE_WHITE,
+        include_dash=False,
+    )
+    _, _, bat_px = image_to_rgb565_be(bat_sheet)
+    elements.append(
+        WatchfaceElement(
+            element_type=ELEM_BATTERY,
+            x=BAT_POS[0],
+            y=BAT_POS[1],
+            width=BAT_DIGIT_SIZE[0],
+            height=BAT_DIGIT_SIZE[1],
+            rgb565_be=bat_px,
+            frame_count=10,
+            compress=cfg.compress,
+        )
+    )
+
+    # 12 & 13. Live STEPS (0x16) & BPM (0x15) inside right split card (shared 11-frame blob)
     metric_sheet = render_digit_sheet(
         METRIC_SIZE[0],
         METRIC_SIZE[1],
-        font_size=19,
+        font_size=24,
         color=WHITE,
         include_dash=True,
     )
@@ -541,7 +537,7 @@ def build_digital_elements(
         )
     )
 
-    # Final element: 168x200 selector preview thumbnail composited from exact layers
+    # 14. 168x200 watch selector preview thumbnail composited from exact layers
     composite = _composite_elements(
         elements,
         dt=cfg.sample_dt,
@@ -581,6 +577,7 @@ def build_digital_tech_dashboard(
             "accent": config.accent,
             "weekday_locale": config.weekday_locale,
             "weekday_labels": config.weekday_labels,
+            "tag": config.tag,
             "include_seconds": config.include_seconds,
             "sample_dt": config.sample_dt,
             "sample_hr": config.sample_hr,
@@ -622,7 +619,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Accent palette (default: cyan)",
     )
     parser.add_argument("--locale", choices=("pt", "en"), default="pt")
-    parser.add_argument("--no-seconds", action="store_true", help="Omit live :SS badge")
+    parser.add_argument("--tag", default="24H", help="Top-right badge text (default: 24H)")
+    parser.add_argument("--no-seconds", action="store_true", help="Omit live :SS seconds")
     parser.add_argument("--time", default=None, help="Sample ISO datetime")
     parser.add_argument("--battery", type=int, default=DEFAULT_SAMPLE_BATTERY)
     parser.add_argument("--hr", type=int, default=DEFAULT_SAMPLE_HR)
@@ -633,6 +631,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = DigitalDashboardConfig(
         accent=args.accent,
         weekday_locale=args.locale,
+        tag=args.tag,
         include_seconds=not args.no_seconds,
         sample_dt=dt,
         sample_battery=args.battery,
