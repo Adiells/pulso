@@ -2,7 +2,7 @@
 
 Implements the freedesktop/KDE ``org.kde.StatusNotifierItem`` and
 ``com.canonical.dbusmenu`` D-Bus interfaces using ``Gio.DBus``, ``GLib.MainLoop``,
-and Pillow — without importing GTK3 or AppIndicator3.
+and Pillow, without a GTK dependency.
 """
 from __future__ import annotations
 

@@ -79,6 +79,8 @@ class DFUWorker:
                     raise ValueError("dry_run must be a bool")
                 if not dry_run and confirm_image_id != ALLOWED_IMAGE_ID:
                     raise ValueError(f"live upload requires confirm_image_id=0x{ALLOWED_IMAGE_ID:04x}")
+                if not dry_run and not pause_watchd:
+                    raise ValueError("live upload requires pausing watchd")
                 if not dry_run and pause_watchd:
                     paused_attempted = True
                     self._client_action("pause")
