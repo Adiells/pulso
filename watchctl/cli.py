@@ -1,4 +1,4 @@
-"""``watch`` command-line entry point.
+"""``watchctl`` command-line entry point.
 
 The CLI is a thin JSON-line client for the host ``watchd`` daemon.  It never
 talks to Bluetooth itself: every command is a single request over an
@@ -10,7 +10,7 @@ Request/response contract::
     {"ok": true, "result": {...}}\\n
     {"ok": false, "error": "<message>"}\\n
 
-``watch run`` is the one exception to the "fail fast" rule: the wrapped
+``watchctl run`` is the one exception to the "fail fast" rule: the wrapped
 command owns the terminal and its exit code is always preserved, even when
 ``watchd`` is unreachable.
 """
@@ -35,6 +35,7 @@ from watchctl.config import (
     DEFAULT_POMODORO_WORK_MIN,
     default_socket_path,
 )
+from watchctl.protocol import DEFAULT_NOTIFY_APP_TYPE
 
 __all__ = [
     "DEFAULT_APP_TYPE",
@@ -49,8 +50,8 @@ __all__ = [
     "send_request",
 ]
 
-#: ``app_type`` used by ``watch notify`` when ``--app-type`` is omitted.
-DEFAULT_APP_TYPE = 7
+#: ``app_type`` used by ``watchctl notify`` when ``--app-type`` is omitted.
+DEFAULT_APP_TYPE = DEFAULT_NOTIFY_APP_TYPE
 
 #: Default socket timeout in seconds.
 DEFAULT_TIMEOUT = 5.0
@@ -125,7 +126,7 @@ def _connection_error(
 
 
 def _fail(message: str) -> int:
-    print(f"watch: {message}", file=sys.stderr)
+    print(f"watchctl: {message}", file=sys.stderr)
     return EXIT_ERROR
 
 
@@ -244,11 +245,11 @@ def _common_parser() -> argparse.ArgumentParser:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the ``watch`` argument parser."""
+    """Build the ``watchctl`` argument parser."""
     common = _common_parser()
 
     parser = argparse.ArgumentParser(
-        prog="watch",
+        prog="watchctl",
         description="Control the WearPro c63C2 smartwatch via watchd.",
     )
     parser.add_argument(
@@ -426,7 +427,7 @@ def _handle_run(args: argparse.Namespace, socket_path: Path, timeout: float) -> 
         command = command[1:]
     if not command:
         print(
-            "watch: run requires a command, e.g. 'watch run -- make test'",
+            "watchctl: run requires a command, e.g. 'watchctl run -- make test'",
             file=sys.stderr,
         )
         return EXIT_ERROR
@@ -436,7 +437,7 @@ def _handle_run(args: argparse.Namespace, socket_path: Path, timeout: float) -> 
         completed = subprocess.run(command)
         exit_code = completed.returncode
     except FileNotFoundError:
-        print(f"watch: command not found: {command[0]}", file=sys.stderr)
+        print(f"watchctl: command not found: {command[0]}", file=sys.stderr)
         return 127
     except KeyboardInterrupt:  # pragma: no cover - interactive only
         return 130
@@ -469,7 +470,7 @@ def _handle_run(args: argparse.Namespace, socket_path: Path, timeout: float) -> 
         else:
             reason = _connection_error(socket_path, exc)
         print(
-            f"watch: warning: could not send notification: {reason}",
+            f"watchctl: warning: could not send notification: {reason}",
             file=sys.stderr,
         )
 
@@ -504,7 +505,7 @@ def _handle_pomodoro(
         )
     else:
         print(
-            "watch: pomodoro requires an action: start, stop or status",
+            "watchctl: pomodoro requires an action: start, stop or status",
             file=sys.stderr,
         )
         return EXIT_ERROR
@@ -613,7 +614,7 @@ def _dispatch(args: argparse.Namespace, socket_path: Path, timeout: float) -> in
     if command == "pomodoro":
         return _handle_pomodoro(args, socket_path, timeout)
 
-    print("watch: no command given; try 'watch --help'", file=sys.stderr)
+    print("watchctl: no command given; try 'watchctl --help'", file=sys.stderr)
     return EXIT_ERROR
 
 
@@ -623,7 +624,7 @@ def _dispatch(args: argparse.Namespace, socket_path: Path, timeout: float) -> in
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the ``watch`` CLI and return its exit code."""
+    """Run the ``watchctl`` CLI and return its exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
 
