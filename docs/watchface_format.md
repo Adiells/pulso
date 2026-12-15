@@ -104,7 +104,7 @@ All multi-byte fields in the Realtek image header are **Little-Endian**. Unused 
 | Offset | Size | Raw Hex / Decoded Value | Field (`T_IMG_HEADER_FORMAT`) |
 | --- | ---: | --- | --- |
 | `0x000C..0x001B` | 16B | `1d 6a 69 f1 2f 38 ea 11 82 a7 67 37 0a 3c a3 2e` | `uuid[16]` (RFC 4122 v1 UUID `f1696a1d-382f-11ea-82a7-67370a3ca32e`) |
-| `0x001C..0x005F` | 68B | `0xFF × 68` | Flash base/load/magic fields (unused for watchface resource) |
+| `0x001C..0x005F` | 68B | `0xFF × 68` | Flash base/load/magic fields (unused for watchface resource) — see Field-Name Reference below |
 | `0x0060..0x0063` | 4B | `00 00 00 60` (`0x60000000` LE) | Version / header attribute word |
 | `0x0064..0x0173` | 272B | `0xFF × 272` | `T_AUTH_HEADER_FORMAT`: `image_mac[16]` + `image_signature[256]` (unsigned) |
 | `0x0174..0x0193` | 32B | `062410b665a9d2a5cee0b95c2c4092889c6bf524c893a95f37645d078a1063c5` | `T_AUTH_HEADER_FORMAT.image_hash[32]` (see Open Audit Item below) |
@@ -120,6 +120,23 @@ All multi-byte fields in the Realtek image header are **Little-Endian**. Unused 
 > # Reproduces 062410b665a9d2a5cee0b95c2c4092889c6bf524c893a95f37645d078a1063c5 bit-for-bit!
 > ```
 > `build_realtek_header()` now computes and embeds `auth_hash` automatically whenever `auth_hash=None`.
+
+> **REFERENCE — Field names for `0x001C..0x005F` (Realtek Bee2 V1.01, Figure 3.4):**
+> The public Realtek Bee2 SDK OTA/DFU documentation ("*OTA/DFU*" chapter, Figure 3.4, image-header layout, V1.01) names this 68-byte run as:
+>
+> | Field | Meaning | Value for `0x2799` watchfaces |
+> | --- | --- | --- |
+> | `exe_base` | Execution (XIP) base address of the image | `0xFFFFFFFF` (unused — data resource, `xip = 0`) |
+> | `load_base` | RAM/flash load destination base address | `0xFFFFFFFF` (unused — `load_when_boot = 0`) |
+> | `load_len` | Length of the copy-to-RAM section | `0xFFFFFFFF` (no load section) |
+> | `magic_pattern` | `0x96969999`-style validity pattern checked by the bootloader for executable images | `0xFFFFFFFF` (ignored for data resources) |
+> | `dec_key` | 16-byte AES key used for *flash* decryption when `enc = 1` | `0xFF × 16` (unused — payload is plaintext on flash; AES is OTA transport only) |
+>
+> These fields stay all-`0xFF` for `AppData6`/`0x2799` because the resource is never executed in place, never loaded to RAM, and never encrypted at rest — only `uuid`, `git_ver`/version word, `auth.image_hash` and the payload actually matter. If a future firmware requires a non-`0xFF` `magic_pattern`, treat it as a system image and **do not** flash it into `0x2799`.
+>
+> **Reverse-engineering aid:** the Android WearPro app keeps a local cache of every dial (watchface) it has downloaded at
+> `Android/data/com.dtno1.wearpro/files/download/dial/` (internal storage; use `adb shell` or the Files app to reach it, since it is app-private on Android 11+). That directory is a handy source of additional real `0x2799` packages — and of `168 × 200` selector thumbnails — for diffing header fields against this table without touching the watch.
+
 
 ---
 

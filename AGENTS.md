@@ -1,6 +1,6 @@
 # AGENTS.md — Engineering & Reverse-Engineering Context (`teste-watch`)
 
-This repository is a complete, hardware-verified Linux BLE control daemon (`watchd`), CLI (`watchctl`), and custom watchface compiler/DFU flasher for the **WearPro `c63C2` (Realtek RTL8762D / `ic_type = 0x09`)** smartwatch.
+This repository is a complete, hardware-verified Linux BLE control daemon (`watchd`), CLI (`watchctl`), GTK4 desktop app (`watchgui`), GNOME top-bar indicator (`watchgui-tray`), and custom watchface compiler/DFU flasher for the **WearPro `c63C2` (Realtek RTL8762D / `ic_type = 0x09`)** smartwatch.
 
 Read this file first before modifying code, running tests, or interacting with Bluetooth hardware.
 
@@ -34,6 +34,7 @@ Every agent and script **MUST** preserve these invariants:
 | Display / Preview Resolution | **`240 × 284`** px / **`168 × 200`** px |
 | Flash Bank Mode | **Single-bank (`0x0FF0`, no rollback)** |
 | Host OS / Python | Manjaro Linux (Arch), Python 3.14, system `gi` (`GLib`/`Gio`), `Pillow`, `cryptography` |
+| Desktop GUI Stack | **GTK4 + Libadwaita** (`gtk4`, `libadwaita`) for `watchgui`; **pure `Gio.DBus`** SNI for `watchgui-tray` (GNOME needs only `gnome-shell-extension-appindicator`). **No GTK3, no AppIndicator3** |
 | Test Runner | **`python3 -m unittest discover -s tests`** (`pytest` and `bleak` are NOT required) |
 
 ---
@@ -54,13 +55,22 @@ Every agent and script **MUST** preserve these invariants:
 | `watchface/digital.py` | **Option A — Pure-digital `240×284` Arch-Manjaro Tech Dashboard** (`HH:MM`, blinking `:`, `:SS`, `DD/MM`, weekday, battery `%`, `BPM`, `PASSOS`; palettes: `cyan`, `manjaro`, `amber`, `mono`) |
 | `watchface/dynamic.py` | Dynamic analog+tech `240×284` builder + `render_dynamic_composite()` offline layer compositor |
 | `watchface/design.py` | Shared typography (`load_font`), theme, chamfered geometry, and static preview renderer |
+| `watchgui/app.py` | `watchgui` entry point: native **GTK4 + Libadwaita** application (`Adw.Application`, `Gtk.ApplicationWindow`) hosting the Dashboard, Watchface Studio, and Tools/History views |
+| `watchgui/client.py` | `WatchdClient` — asynchronous JSON-line IPC client for `$XDG_RUNTIME_DIR/watchd.sock` (thread pool, callbacks re-dispatched via `GLib.idle_add`); the GUI's **only** path to the daemon |
+| `watchgui/studio_model.py` | Headless Watchface Studio model: validated `StudioConfig`, LRU build cache, `0x2799` compile + `validate_package()` audit, `240×284` composite and `168×200` selector previews, export helpers. **No `gi`/GTK, no Bluetooth** |
+| `watchgui/dfu_worker.py` | Threaded, guarded DFU runner (`DFUWorker`, `DFUProgressEvent`, `DFUJobResult`) wrapping `RealtekDFUUploader`; defaults to `dry_run=True` and optionally pauses/resumes `watchd` around the upload |
+| `watchgui/tray.py` | `watchgui-tray` — pure `Gio.DBus` `org.kde.StatusNotifierItem` + `com.canonical.dbusmenu` indicator (no GTK3, no AppIndicator3); Pillow-rendered ARGB32 pixmap icon, `--once` diagnostic mode |
+| `watchgui/views/{dashboard,studio,tools}.py` | GTK4 view modules: live `watchd` status/controls, Watchface Studio (live preview + safe DFU), tools & flash history |
+| `watchgui/style.css` / `watchgui/assets/watchgui.svg` | Libadwaita CSS overrides and the application/tray SVG icon |
+| `desktop/watchgui.desktop` | Desktop entry (`Exec=watchgui`, `Icon=watchgui`, `StartupWMClass=io.github.teste_watch.watchgui`) |
+| `systemd/watchgui-tray.service` | User unit for the top-bar indicator (`python3 -m watchgui.tray`, `WantedBy=graphical-session.target`) |
 | `tools/parse_btsnoop.py` | Zero-dependency Android `btsnoop_hci.log` -> HCI/L2CAP/ATT decoder |
 | `tools/probe_protocol.py` | Interactive BLE protocol probe utility |
 | `tools/probe_widgets.py` | Safe `0x2799` visual widget-ID grid generator used to discover unknown `element_type` IDs on hardware |
 | `systemd/watchd.service` | User systemd unit (`~/.config/systemd/user/watchd.service`) |
 | `docs/protocol_findings.md` | Complete BLE GATT map, `c1a1`/`c1a2` CRC-8 spec, notification `app_type`, and Realtek DFU wire trace |
 | `docs/watchface_format.md` | Complete Realtek 1024B header, `auth.image_hash`, `AA BB CC DD` container, `AA 55` RLE, and verified widget ID table |
-| `tests/` | 236 deterministic offline unit tests (never touch Bluetooth or hardware) |
+| `tests/` | 285 deterministic offline unit tests (never touch Bluetooth or hardware) |
 
 ---
 
@@ -110,7 +120,7 @@ Full specs live in [`docs/protocol_findings.md`](docs/protocol_findings.md) and 
 ## 5. Common Developer & Agent Workflows
 
 ```bash
-# 1. Run full offline test suite (236 tests, <5s, zero Bluetooth)
+# 1. Run full offline test suite (285 tests, <15s, zero Bluetooth)
 python3 -m unittest discover -s tests
 
 # 2. Check live watch status / send notification / wrap long command
@@ -128,10 +138,31 @@ python3 -m watchface.bluez_dfu --digital --accent cyan --locale pt
 
 # 5. Guarded live DFU flash (auto-pauses and resumes watchd)
 python3 -m watchface.bluez_dfu --digital --accent cyan --locale pt --pause-watchd --live
+
+# 6. Desktop app (GTK4 + Libadwaita) and GNOME top-bar indicator
+watchgui
+watchgui-tray
+watchgui-tray --once        # dry diagnostic: print label, tooltip & menu, then exit
+
+# 7. Install desktop entry, icon and tray user unit
+install -Dm644 desktop/watchgui.desktop ~/.local/share/applications/watchgui.desktop
+install -Dm644 watchgui/assets/watchgui.svg ~/.local/share/icons/hicolor/scalable/apps/watchgui.svg
+mkdir -p ~/.config/systemd/user
+cp systemd/watchgui-tray.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now watchgui-tray.service
 ```
+
+### GUI Architecture Notes (`watchgui` / `watchgui-tray`)
+- **GTK4 + Libadwaita only.** `watchgui/app.py` is an `Adw.Application`; views under `watchgui/views/` use Libadwaita widgets and `watchgui/style.css`. There is **no GTK3**, no `libappindicator`, and no `AppIndicator3` anywhere in the tree — do not reintroduce them.
+- **The tray is pure `Gio.DBus`.** `watchgui/tray.py` exports `org.kde.StatusNotifierItem` at `/StatusNotifierItem` plus `com.canonical.dbusmenu` at `/MenuBar`, owns `org.kde.StatusNotifierItem-<pid>-1`, and registers with `org.kde.StatusNotifierWatcher`. On GNOME this needs only the `appindicatorsupport@rgcjonas.gmail.com` extension (Shell ≥ 45 + `gnome-shell-extension-appindicator`). Icons are rendered with Pillow into SNI ARGB32 pixmaps, so no icon theme is required.
+- **Single BLE owner.** Both GUI processes talk to the watch **only** through `watchgui/client.py` → `watchd` Unix socket. They never import `watchctl.ble` or open BlueZ; `watchd` stays the sole GATT client.
+- **Studio boundary.** `watchgui/studio_model.py` is headless (no `gi`) and is the only place that calls `watchface.packer`/`digital`/`dynamic`. UI code must consume `StudioBuildResult`, never the packer directly, so `validate_package(..., raise_on_unsafe=True)` can never be bypassed.
+- **DFU stays guarded.** Uploads go through `watchgui/dfu_worker.DFUWorker` → `RealtekDFUUploader` with `dry_run=True` by default; live flashing still requires the explicit `0x2799` confirmation, and the worker pauses/resumes `watchd` via `WatchdClient`. Section 1 rules apply unchanged to the GUI.
 
 ### Working Conventions for Agents
 - Keep all unit tests 100% offline (mock `DFUTransport` / D-Bus; never open Bluetooth sockets in `tests/`).
+- GUI/tray tests (`tests/test_watchgui_backend.py`, `tests/test_watchgui_tray.py`, `tests/test_studio_model.py`) must import `watchgui.*` headlessly: no `gi`, no `Gtk`, no session bus. Test the pure helpers (`format_tray_summary`, `render_sni_icon_pixmap`, `build_menu_items`, `dispatch_menu_action`, `StudioConfig`/`WatchfaceStudioModel`, `DFUWorker` with a fake transport) instead of widgets.
 - Whenever adding a new watchface layout, verify:
   1. `validate_package(pkg, raise_on_unsafe=True)` returns `valid=True, warnings=()`
   2. `len(pkg) % 4 == 0`
