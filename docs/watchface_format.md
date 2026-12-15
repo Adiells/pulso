@@ -284,3 +284,93 @@ Implemented and enforced across [`watchface/packer.py`](../watchface/packer.py) 
 6. **Mandatory `0x03` Validation Gate Before `0x04` Activation:** Cmd `0x04` (Activate Image & Reset) is **never** sent unless cmd `0x03 99 27` returns `10 03 01` (`status == 0x01`).
 7. **Pluggable AES Key With Fail-Closed Guard:** If the target reports AES enabled (`ota_mode & 0x02`) and `aes_key` is `None` or not 32 bytes, `MissingOTAKeyError` aborts before any write occurs.
 8. **Offline Test Isolation:** Neither `packer.py` nor `uploader.py` imports BlueZ/GLib or opens any Bluetooth socket; all hardware operations go through an injected `DFUTransport` interface.
+
+---
+
+## 7. Declarative `WatchfaceBlueprint` JSON (schema v1)
+
+[`watchface/blueprint.py`](../watchface/blueprint.py) compiles a plain JSON document — a **blueprint** — into the same audited `0x2799` package the hand-coded builders produce. It is the format behind the Pulso Watchface Studio (presets, saved gallery, photo wallpapers), the `GeminiWatchfaceDesigner` AI output, and `watchgui/design_gallery.py`.
+
+### 7.1 Document Shape
+
+```json
+{
+  "schema_version": 1,
+  "name": "Arch Cyan Tech Dashboard",
+  "description": "",
+  "background": {
+    "type": "solid",
+    "color_top": "#000000", "color_bottom": "#000000",
+    "grid_color": "#0D1A22", "grid_step": 16,
+    "image_path": null, "image_darken": 0.45,
+    "brackets_color": "#0096A8"
+  },
+  "shapes":  [ { "kind": "line", "x0": 14, "y0": 14, "x1": 40, "y1": 14,
+                 "color": "#0096A8", "fill": null, "border": null, "width": 2,
+                 "radius": 6, "chamfer": 8, "text": "", "font_size": 10,
+                 "font_weight": "bold", "icon_name": "", "segments": 10,
+                 "lit_segments": 0 } ],
+  "widgets": [ { "role": "hour_tens", "x": 17, "y": 50, "w": 44, "h": 68,
+                 "font_size": 73, "font_weight": "bold", "color": "#F4F8FF",
+                 "outline_color": null, "fill_color": null,
+                 "colon_style": "square", "locale": "pt" } ]
+}
+```
+
+- Round-trips through `WatchfaceBlueprint.from_dict()` / `from_json()` (frozen `BackgroundSpec`, `ShapeSpec`, `WidgetSpec` dataclasses) and `.to_dict()` / `to_json()`.
+- The dict-level Studio validator requires **every** key of the example above to be present — build documents with the factories `watchgui.design_gallery.default_blueprint()` / `default_background()` / `default_shape()` / `default_widget()` rather than by hand.
+- `schema_version` must be exactly **`1`**; `1..14` widgets are allowed (hard limit enforced by both validators).
+- Every colour is a strict `#RRGGBB` string; the optional `outline_color` / `fill_color` fields may be `null`, and `background.brackets_color` may be `null` for `watchface.blueprint.validate_blueprint()` (the dict-level Studio validator requires it to be a `#RRGGBB` value).
+- A one-line machine-readable summary lives in `watchface.blueprint.BLUEPRINT_SCHEMA_DOC`.
+
+### 7.2 Background Modes (`background.type`)
+
+| `type` | Rendered by `render_blueprint_background()` |
+| --- | --- |
+| `solid` | Flat `color_top` fill |
+| `gradient` | Vertical `color_top` → `color_bottom` interpolation over all 284 rows |
+| `grid` | `color_top` base plus `grid_color` hairlines every `grid_step` px (both axes) |
+| `image` | **Custom photo wallpaper**: `image_path` is opened and centre-cropped/covered to exactly `240×284` (`PIL.ImageOps.fit`), then blended toward black by `image_darken` (validated `0..0.9`; the Studio slider caps at `0.85`) |
+
+When `brackets_color` is not `null`, four 12 px corner brackets are drawn over any mode. Decorative `shapes` are rasterised after the background with `kind` in `line`, `rect`, `rounded_rect`, `chamfer_card`, `circle`, `text` (the schema also accepts `ruler`, `led_bar`, `icon`, which `design_gallery` validates but the blueprint background renderer does not yet paint).
+
+### 7.3 Widget Roles (`widgets[].role`)
+
+Each widget carries `role`, integer `x/y/w/h` (pixels, `w` = **per-digit** width), `font_size`, `font_weight` (`light|regular|medium|bold`), `color`, optional `outline_color`/`fill_color`, plus `colon_style` (`square|round`, `colon_blink` only) and `locale` (`pt|en`, `weekday` only).
+
+| Role | `element_type` | Frames | Bbox width |
+| --- | --- | ---: | --- |
+| `hour_tens` / `hour_units` | `0x06` / `0x07` | 10 (`0..9`) | `w` |
+| `minute_tens` / `minute_units` | `0x09` / `0x0A` | 10 (`0..9`) | `w` |
+| `second_tens` / `second_units` | `0x0C` / `0x0D` | 10 (`0..9`) | `w` |
+| `colon_blink` | `0x0E` | 2 (lit/blank) | `w` |
+| `battery` | `0x04` | 10 (`0..9`) | `3 × w` |
+| `weekday` | `0x10` | 7 (`SEG..DOM` / `MON..SUN`) | `w` |
+| `day` / `month` | `0x14` / `0x12` | 10 (`0..9`) | `2 × w` |
+| `heart_rate` | `0x15` | 11 (`0..9,-`) | `3 × w` |
+| `steps` | `0x16` | 11 (`0..9,-`) | `5 × w` |
+
+The multipliers mirror the hardware table in §4.3.1: overlap/bounds checks use the **expanded** box `x .. x + mult*w`, `y .. y + h`.
+
+### 7.4 Validation
+
+Two never-raising validators return a list of human-readable errors (`[]` = valid):
+
+- `watchface.blueprint.validate_blueprint(bp)` — object level: schema version, widget count, `#RRGGBB` colours, background type/grid/darken ranges, role/locale/colon-style legality, positive sizes, full `240×284` containment, and **zero axis-aligned bounding-box overlap** between any two widgets (touching edges are allowed).
+- `watchgui.design_gallery.validate_blueprint(bp_dict)` — dict level, the contract used by the Studio gallery, saved designs and AI output (`check_preset_geometry()` is the geometry-only subset).
+
+`compile_blueprint()` raises `BlueprintValidationError` (`.errors` tuple) before touching any sprite data when validation fails.
+
+### 7.5 Compilation Pipeline (`compile_blueprint()`)
+
+1. **Validate** — `validate_blueprint(bp)`; any error raises `BlueprintValidationError`.
+2. **Background** — `render_blueprint_background(bp)` rasterises the `240×284` RGB background, brackets and shapes.
+3. **Static layer** — the background becomes one `ELEM_STATIC` (`0x01`) element encoded as RGB565-BE.
+4. **Widgets** — each role is mapped to its `element_type` (§7.3) and rendered into a glyph sheet (`watchface.dynamic.render_digit_sheet` / `render_weekday_sheet`); identical sheets are deduplicated through `shared_blob_index`, `colon_blink` becomes a 2-frame lit/blank sheet, `weekday` uses `pt`/`en` labels.
+5. **Selector thumbnail** — a `168×200` `ELEM_PREVIEW` (`0x1B`) element is appended.
+6. **Pack** — `watchface.packer.pack_watchface_image(elems, ic_type=0x09, image_id=0x2799)` emits the 1024-byte Realtek header (with the §3 `auth.image_hash`) plus the `AA BB CC DD` payload.
+7. **Audit** — `validate_package(pkg, raise_on_unsafe=True)` must return `valid=True` with no warnings, otherwise `compile_blueprint()` raises `ValueError` and no package escapes.
+
+Because compilation funnels through the same allowlist as every other builder, blueprint output inherits all §6 anti-brick invariants: `image_id == 0x2799` only, `ic_type == 0x09`, size bounds, 4-byte payload alignment, and a package that `RealtekDFUUploader` still gates behind `dry_run=True`, battery ≥ 30 %, and the mandatory `0x03` → `0x04` sequence.
+
+`watchgui/studio_model.WatchfaceStudioModel.build_blueprint()` wraps this pipeline with an LRU cache keyed on canonical blueprint JSON + background-photo `(mtime_ns, size)` + sample values, and `render_blueprint_preview_only()` / `render_thumbnail()` re-composite previews from an already-compiled package (including the blinking-`:` simulation) without ever rebuilding the `.bin`.

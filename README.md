@@ -1,6 +1,8 @@
 # teste-watch
 
-Linux BLE control daemon (`watchd`), CLI (`watchctl`), native GTK4 desktop app (`watchgui`) with a GNOME top-bar indicator (`watchgui-tray`), Pomodoro timer, and custom dynamic watchface compiler/DFU flasher for the **WearPro `c63C2` (Realtek RTL8762D)** smartwatch.
+Linux BLE control daemon (`watchd`), CLI (`watchctl`), native GTK4 desktop app **Pulso** (`watchgui`) with a GNOME top-bar indicator (`watchgui-tray`), Pomodoro timer, and custom dynamic watchface compiler/DFU flasher for the **WearPro `c63C2` (Realtek RTL8762D)** smartwatch.
+
+> **Pulso = `watchgui` v2.** The app is branded *Pulso* in the UI; every command-line and system name (`watchctl`, `watchd`, `watchgui`, `watchgui-tray`, `APP_ID`) is unchanged and fully backward-compatible.
 
 > **For AI coding agents & contributors:** Read [`AGENTS.md`](AGENTS.md) first for architecture, safety invariants, and reverse-engineering references.
 
@@ -20,10 +22,23 @@ Linux BLE control daemon (`watchd`), CLI (`watchctl`), native GTK4 desktop app (
   - Full WearPro `AA BB CC DD` + `AA 55` RGB565-BE raw/RLE sprite compiler
   - Verified Realtek RTL8762D AES-256-ECB OTA transport crypto and cracked `auth.image_hash` (`SHA-256` at `0x0174..0x0193`)
   - **Pure-digital `240×284` Arch-Manjaro Tech Dashboard** (`HH:MM`, blinking `:`, `:SS`, `DD/MM`, weekday, live battery `%`, `BPM`, `PASSOS`) with 4 accent palettes (`cyan`, `manjaro`, `amber`, `mono`)
+  - **Declarative `WatchfaceBlueprint` JSON** (`schema_version = 1`) compiled by [`watchface/blueprint.py`](watchface/blueprint.py) with geometry/overlap validation and custom photo backgrounds
   - Strict anti-brick DFU uploader (`0x2799`-only allowlist, `ic_type == 0x09`, battery `>= 30%`, mandatory `0x03` validation gate before `0x04` activation, safe `dry_run=True` default)
 - **Native Desktop App + GNOME Top-Bar Indicator (`watchgui` / `watchgui-tray`)**:
-  - GTK4 + Libadwaita app with a Dashboard, a Watchface Studio (`240×284` live preview, safe `0x2799` uploader) and a Tools/History view
+  - GTK4 + Libadwaita app with a Dashboard, a Watchface Studio (`240×284` live preview, safe `0x2799` uploader), a Tools/History view and Gemini Preferences
   - Pure Python `Gio.DBus` `StatusNotifierItem` tray indicator — works with GNOME's `appindicatorsupport` extension, with zero GTK3
+
+### Pulso (`watchgui` v2) Highlights
+
+- **Upgraded Dashboard** — circular battery and Pomodoro rings (`RingGauge`, colour-coded by charge/state) plus one-tap **quick notification chips** (`Build OK`, `Pausa`, `Água`) with a selectable notification icon (`0x02` default, `0x07` WhatsApp, `0x00`, `0x01`).
+- **Creative Watchface Studio** — three modes:
+  - **Gallery & Presets**: 5 built-in presets (`arch_digital`, `stacked_giant`, `manjaro_tty`, `ultra_minimal`, `photo_hud`) plus your own saved designs in `~/.config/watchgui/designs/` (save / duplicate / delete / import / export JSON).
+  - **Visual Editor & Photo**: custom photo wallpaper import (auto `240×284` centre-crop + adjustable darken overlay), background modes, accent palettes, and a per-widget inspector (position, size, font, colour, locale) with live `validate_blueprint()` feedback.
+  - **Live preview**: AMOLED bezel frame with a real **blinking `:` simulation** (1 s toggle like the hardware), simulation sliders for time/battery/BPM/steps, and `.bin`/PNG export plus guarded DFU upload.
+- **Optional Gemini AI Studio** (key configured in **Preferences → GNOME Keyring**, never logged or committed):
+  - Direct **Blueprint JSON** generation and refinement with `gemini-2.5-flash` / `gemini-2.5-pro`, with an automatic validate-and-repair loop.
+  - Native **`240×284` wallpaper generation** with `gemini-2.5-flash-image` / `gemini-3.1-flash-image` / `gemini-3-pro-image`.
+  - **Zero-cost English Web Prompt Builders** — no API key needed: copy the generated prompt → paste it into Gemini/Claude/ChatGPT on the web → paste the JSON blueprint back into the Studio.
 
 ---
 
@@ -42,11 +57,13 @@ Linux BLE control daemon (`watchd`), CLI (`watchctl`), native GTK4 desktop app (
 
 ## Installation (Manjaro / Arch Linux)
 
-System packages required for BlueZ D-Bus (`gi`/`GLib`) and image rendering:
+System packages required for BlueZ D-Bus (`gi`/`GLib`), image rendering, and the Gemini AI Studio HTTP client:
 
 ```sh
-sudo pacman -S bluez python-gobject python-pillow python-cryptography gtk4 libadwaita
+sudo pacman -S bluez python-gobject python-pillow python-cryptography python-httpx gtk4 libadwaita
 ```
+
+> `python-httpx` is imported by `watchgui/ai_designer.py`, so it is required to launch `watchgui` (and to run the AI-designer tests). `libsecret` is optional: without a usable GNOME Keyring the Gemini API key falls back to `~/.config/watchgui/secrets.json` with mode `0600`.
 
 Install the package in editable mode (exposing `watchctl`, `watchd`, `watchgui` and `watchgui-tray`):
 
@@ -68,13 +85,18 @@ watchctl status
 
 ## Desktop App & GNOME Top-Bar Indicator (`watchgui`)
 
-### `watchgui` — native GTK4 + Libadwaita app
+### `watchgui` — native GTK4 + Libadwaita app (Pulso)
 
-A native GNOME-style application (GTK4 + Libadwaita, no Electron, no Qt) that drives `watchd` over the same Unix socket as the CLI:
+A native GNOME-style application (GTK4 + Libadwaita, no Electron, no Qt), branded **Pulso**, that drives `watchd` over the same Unix socket as the CLI:
 
-- **Dashboard** — live connection state, RSSI, battery (with charging flag), last time sync, Pomodoro controls, plus quick actions (notify, find watch, sync time, pause/resume).
-- **Watchface Studio** — pick style, accent (`cyan` / `manjaro` / `amber` / `mono`) and locale (`pt` / `en`), edit the badge tag, and drag simulation sliders for time/battery/BPM/steps. The `240×284` preview re-renders instantly, while the compiled `.bin` is cached until the design actually changes. Export both artifacts, or upload through the guarded Realtek DFU path.
+- **Dashboard** — live connection state, RSSI, last time sync, a **circular battery ring** (cyan > 50 %, amber 30–50 %, red < 30 %) and a **Pomodoro ring** (work/break/paused colours), Pomodoro controls, plus quick actions (notify, find watch, sync time, pause/resume) and **quick notification chips** (`Build OK`, `Pausa`, `Água`) with a notification-icon selector (`0x02` / `0x07` / `0x00` / `0x01`).
+- **Watchface Studio** — three switchable modes:
+  - *Gallery & Presets* — the 5 built-in blueprint presets (`arch_digital`, `stacked_giant`, `manjaro_tty`, `ultra_minimal`, `photo_hud`) and your saved designs from `~/.config/watchgui/designs/`, with save / duplicate / delete / import / export.
+  - *Visual Editor & Photo* — background mode (`solid` / `gradient` / `grid` / `image`), **custom photo import** (auto `240×284` crop + darken overlay), accent palettes, and a per-widget inspector (position, size, font weight/size, colour, colon style, locale) validated live by `validate_blueprint()`.
+  - *Gemini AI Studio* — in-app Blueprint JSON generation/refinement and `240×284` wallpaper generation (optional API key), or the key-free English **Web Prompt Builder** (copy prompt → chat with Gemini/Claude/ChatGPT → paste the JSON back).
+  - The **AMOLED bezel preview** shows the design at `240×284` with a real **blinking `:` simulation** and simulation sliders for time/battery/BPM/steps; the compiled `.bin` is cached until the design actually changes. Export both artifacts, or upload through the guarded Realtek DFU path.
 - **Tools / History** — package audit details (`validate_package` result, size, alignment, `auth.image_hash`), watchd service status/restart, and a log of past builds and flashes.
+- **Preferences (`Ctrl+,`)** — Gemini API key and model selection (`gemini-2.5-flash`/`gemini-2.5-pro` for blueprints, `gemini-2.5-flash-image`/`gemini-3.1-flash-image`/`gemini-3-pro-image` for wallpapers). The key is stored in **GNOME Keyring** (libsecret) with a `0600` local-file fallback, and is never logged, echoed or pre-filled.
 
 The Studio never talks to Bluetooth itself: previews and packaging are pure-Python and headless, and uploads run through the same `RealtekDFUUploader` used by the CLI (`dry_run=True` by default, `0x2799`-only, battery ≥ 30%, `0x03` validation before `0x04`, `watchd` auto-paused and resumed).
 
@@ -125,6 +147,10 @@ Verify with `systemctl --user status watchgui-tray.service` and `watchgui-tray -
 
 ## Custom Watchfaces (`0x2799`)
 
+### Declarative Blueprint JSON (`WatchfaceBlueprint`)
+
+Besides the hand-coded palettes below, a watchface can be described as plain JSON (`schema_version = 1`: background mode, decorative shapes, and 1..14 live widget roles) and compiled by `watchface.blueprint.compile_blueprint()` into a verified `0x2799` package. Layout rules (`240×284` bounds, strict `#RRGGBB` colours, **zero** widget overlap) are enforced before anything is compiled, and every package is re-audited with `validate_package(..., raise_on_unsafe=True)`. See [`docs/watchface_format.md`](docs/watchface_format.md) Section 7 for the schema.
+
 ### Render Offline Previews (No Bluetooth)
 
 ```sh
@@ -161,13 +187,13 @@ python3 -m tools.probe_widgets --set 1 --out preview_out/widget_probe_240x284.bi
 | --- | --- |
 | `AGENTS.md` | Concise technical guide & safety invariants for AI agents and contributors |
 | `watchctl/` | `watchd` BlueZ daemon, WearPro `c1a1`/`c1a2` protocol, Pomodoro engine, `watchctl` CLI |
-| `watchface/` | `0x2799` packer/codec, safe Realtek DFU uploader, BlueZ DFU transport, digital & dynamic watchface builders |
-| `watchgui/` | GTK4 + Libadwaita desktop app (`app.py`, `views/`, `studio_model.py`, `dfu_worker.py`, `client.py`) and the pure `Gio.DBus` SNI tray (`tray.py`), CSS and SVG icon |
+| `watchface/` | `0x2799` packer/codec, safe Realtek DFU uploader, BlueZ DFU transport, digital & dynamic watchface builders, and the declarative `blueprint.py` compiler |
+| `watchgui/` | GTK4 + Libadwaita **Pulso** app (`app.py`, `views/`, `studio_model.py`, `design_gallery.py`, `ai_designer.py`, `secrets_store.py`, `dfu_worker.py`, `client.py`), the pure `Gio.DBus` SNI tray (`tray.py`), CSS and SVG icon |
 | `desktop/` | `watchgui.desktop` entry for application menus |
 | `tools/` | `btsnoop_hci.log` decoder, BLE protocol probe, visual widget-ID probe |
 | `systemd/` | `watchd.service` and `watchgui-tray.service` user units |
 | `docs/` | Reverse-engineering specs ([`protocol_findings.md`](docs/protocol_findings.md), [`watchface_format.md`](docs/watchface_format.md)) |
-| `tests/` | Offline unit test suite (`unittest`, 285 tests) |
+| `tests/` | Offline unit test suite (`unittest`, 379+ tests) |
 
 ---
 
@@ -185,4 +211,4 @@ python3 -m unittest discover -s tests
 
 - [`AGENTS.md`](AGENTS.md) — Agent-optimized context, safety rules, and cheat sheet
 - [`docs/protocol_findings.md`](docs/protocol_findings.md) — Verified GATT map, `c1a1`/`c1a2` CRC-8 framing, notifications, and Realtek DFU wire trace
-- [`docs/watchface_format.md`](docs/watchface_format.md) — Realtek 1024B header, cracked `auth.image_hash`, `AA BB CC DD` container, `AA 55` RLE codec, and live-verified widget ID table
+- [`docs/watchface_format.md`](docs/watchface_format.md) — Realtek 1024B header, cracked `auth.image_hash`, `AA BB CC DD` container, `AA 55` RLE codec, live-verified widget ID table, and the declarative `WatchfaceBlueprint` JSON format

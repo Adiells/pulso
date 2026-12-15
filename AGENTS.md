@@ -1,6 +1,6 @@
 # AGENTS.md — Engineering & Reverse-Engineering Context (`teste-watch`)
 
-This repository is a complete, hardware-verified Linux BLE control daemon (`watchd`), CLI (`watchctl`), GTK4 desktop app (`watchgui`), GNOME top-bar indicator (`watchgui-tray`), and custom watchface compiler/DFU flasher for the **WearPro `c63C2` (Realtek RTL8762D / `ic_type = 0x09`)** smartwatch.
+This repository is a complete, hardware-verified Linux BLE control daemon (`watchd`), CLI (`watchctl`), GTK4 desktop app (`watchgui`, display-branded **Pulso**), GNOME top-bar indicator (`watchgui-tray`), and custom watchface compiler/DFU flasher for the **WearPro `c63C2` (Realtek RTL8762D / `ic_type = 0x09`)** smartwatch.
 
 Read this file first before modifying code, running tests, or interacting with Bluetooth hardware.
 
@@ -55,12 +55,17 @@ Every agent and script **MUST** preserve these invariants:
 | `watchface/digital.py` | **Option A — Pure-digital `240×284` Arch-Manjaro Tech Dashboard** (`HH:MM`, blinking `:`, `:SS`, `DD/MM`, weekday, battery `%`, `BPM`, `PASSOS`; palettes: `cyan`, `manjaro`, `amber`, `mono`) |
 | `watchface/dynamic.py` | Dynamic analog+tech `240×284` builder + `render_dynamic_composite()` offline layer compositor |
 | `watchface/design.py` | Shared typography (`load_font`), theme, chamfered geometry, and static preview renderer |
-| `watchgui/app.py` | `watchgui` entry point: native **GTK4 + Libadwaita** application (`Adw.Application`, `Gtk.ApplicationWindow`) hosting the Dashboard, Watchface Studio, and Tools/History views |
+| `watchface/blueprint.py` | Declarative `WatchfaceBlueprint` JSON compiler (`schema_version = 1`): frozen `BackgroundSpec` / `ShapeSpec` / `WidgetSpec`, `validate_blueprint()` (roles, strict `#RRGGBB` colours, `1..14` widgets, `240×284` bounds, **zero** widget overlap), `render_blueprint_background()` incl. **custom photo background** (`background.type = "image"` → `image_path` + `image_darken` 240×284 centre-crop), and `compile_blueprint()` → audited `0x2799` package (raises `BlueprintValidationError`) |
+| `watchgui/app.py` | `watchgui` entry point: **Pulso** native GTK4 + Libadwaita application (`Adw.Application`, `Gtk.ApplicationWindow`, `APP_NAME = "Pulso"`) hosting the Dashboard, Watchface Studio, and Tools/History views plus Preferences (`Ctrl+,`); `APP_ID` stays `io.github.teste_watch.watchgui` |
 | `watchgui/client.py` | `WatchdClient` — asynchronous JSON-line IPC client for `$XDG_RUNTIME_DIR/watchd.sock` (thread pool, callbacks re-dispatched via `GLib.idle_add`); the GUI's **only** path to the daemon |
-| `watchgui/studio_model.py` | Headless Watchface Studio model: validated `StudioConfig`, LRU build cache, `0x2799` compile + `validate_package()` audit, `240×284` composite and `168×200` selector previews, export helpers. **No `gi`/GTK, no Bluetooth** |
+| `watchgui/studio_model.py` | Headless Watchface Studio model: validated `StudioConfig`, LRU build cache, `0x2799` compile + `validate_package()` audit for both palette styles and declarative blueprints (`build_blueprint()`, `render_blueprint_preview_only()`, `render_thumbnail()`), `240×284` composite and `168×200` selector previews, export helpers. **No `gi`/GTK, no Bluetooth** |
+| `watchgui/design_gallery.py` | Stdlib-only blueprint library: 5 built-in presets (`arch_digital`, `stacked_giant`, `manjaro_tty`, `ultra_minimal`, `photo_hud`), schema + geometry validation (`check_preset_geometry`, `validate_blueprint`) and the local saved-design gallery `DesignGallery` (`~/.config/watchgui/designs/*.json`, atomic `os.replace` writes, import/export/duplicate). No Pillow, no `gi`, no Bluetooth |
+| `watchgui/secrets_store.py` | `SecretStore` — Gemini API key in **GNOME Keyring** (`gi.repository.Secret` / libsecret) with a permission-restricted `~/.config/watchgui/secrets.json` (`0600`, dir `0700`) fallback, plus non-secret prefs (`blueprint_model`, `image_model`, `poll_interval_s` → `~/.config/watchgui/prefs.json`) |
+| `watchgui/ai_designer.py` | `GeminiWatchfaceDesigner` — `httpx` Gemini REST client (`:generateContent`, key sent only as `X-Goog-Api-Key`) for Blueprint JSON generation/refinement (`gemini-2.5-flash` / `gemini-2.5-pro`) and native image generation (`gemini-2.5-flash-image` / `gemini-3.1-flash-image` / `gemini-3-pro-image`), with a one-round auto-repair validation loop and sanitized `AIDesignerError`; also the **2 key-free English Web Prompt Builders** (`build_web_blueprint_prompt`, `build_web_image_prompt`) |
+| `watchgui/views/preferences.py` | `PreferencesDialog` / `present_preferences()` — `Adw.PreferencesDialog` (fallback `Adw.PreferencesWindow`) for the Gemini API key and model selection; the key is never logged, echoed or pre-filled, and keyring/network work runs in worker threads |
 | `watchgui/dfu_worker.py` | Threaded, guarded DFU runner (`DFUWorker`, `DFUProgressEvent`, `DFUJobResult`) wrapping `RealtekDFUUploader`; defaults to `dry_run=True` and optionally pauses/resumes `watchd` around the upload |
 | `watchgui/tray.py` | `watchgui-tray` — pure `Gio.DBus` `org.kde.StatusNotifierItem` + `com.canonical.dbusmenu` indicator (no GTK3, no AppIndicator3); Pillow-rendered ARGB32 pixmap icon, `--once` diagnostic mode |
-| `watchgui/views/{dashboard,studio,tools}.py` | GTK4 view modules: live `watchd` status/controls, Watchface Studio (live preview + safe DFU), tools & flash history |
+| `watchgui/views/{dashboard,studio,tools,preferences}.py` | GTK4 view modules: Dashboard (circular battery/Pomodoro `RingGauge`s, quick notification chips), Watchface Studio (Gallery & Presets / Visual Editor & Photo / Gemini AI Studio modes, AMOLED bezel preview with blinking-`:` simulation + guarded DFU), Tools/History, and the Gemini Preferences dialog |
 | `watchgui/style.css` / `watchgui/assets/watchgui.svg` | Libadwaita CSS overrides and the application/tray SVG icon |
 | `desktop/watchgui.desktop` | Desktop entry (`Exec=watchgui`, `Icon=watchgui`, `StartupWMClass=io.github.teste_watch.watchgui`) |
 | `systemd/watchgui-tray.service` | User unit for the top-bar indicator (`python3 -m watchgui.tray`, `WantedBy=graphical-session.target`) |
@@ -69,8 +74,10 @@ Every agent and script **MUST** preserve these invariants:
 | `tools/probe_widgets.py` | Safe `0x2799` visual widget-ID grid generator used to discover unknown `element_type` IDs on hardware |
 | `systemd/watchd.service` | User systemd unit (`~/.config/systemd/user/watchd.service`) |
 | `docs/protocol_findings.md` | Complete BLE GATT map, `c1a1`/`c1a2` CRC-8 spec, notification `app_type`, and Realtek DFU wire trace |
-| `docs/watchface_format.md` | Complete Realtek 1024B header, `auth.image_hash`, `AA BB CC DD` container, `AA 55` RLE, and verified widget ID table |
-| `tests/` | 285 deterministic offline unit tests (never touch Bluetooth or hardware) |
+| `docs/watchface_format.md` | Complete Realtek 1024B header, `auth.image_hash`, `AA BB CC DD` container, `AA 55` RLE, verified widget ID table, and the declarative `WatchfaceBlueprint` JSON schema (§7) |
+| `tests/` | 379+ deterministic offline unit tests (never touch Bluetooth or hardware) |
+
+> **Pulso (`watchgui` v2) branding vs. backward compatibility:** the desktop app's display brand is **Pulso** (`APP_NAME = "Pulso"` in `watchgui/app.py`, visible in the window titlebar/wordmark). Everything command-line and system-facing remains **100% backward-compatible** and must not be renamed: the `watchctl`, `watchd`, `watchgui`, `watchgui-tray` entry points, `APP_ID = io.github.teste_watch.watchgui`, the `watchd.service` / `watchgui-tray.service` unit names, `desktop/watchgui.desktop`, and the `$XDG_RUNTIME_DIR/watchd.sock` JSON-line IPC contract.
 
 ---
 
@@ -120,7 +127,7 @@ Full specs live in [`docs/protocol_findings.md`](docs/protocol_findings.md) and 
 ## 5. Common Developer & Agent Workflows
 
 ```bash
-# 1. Run full offline test suite (285 tests, <15s, zero Bluetooth)
+# 1. Run full offline test suite (379+ tests, <30s, zero Bluetooth)
 python3 -m unittest discover -s tests
 
 # 2. Check live watch status / send notification / wrap long command
@@ -157,12 +164,13 @@ systemctl --user enable --now watchgui-tray.service
 - **GTK4 + Libadwaita only.** `watchgui/app.py` is an `Adw.Application`; views under `watchgui/views/` use Libadwaita widgets and `watchgui/style.css`. There is **no GTK3**, no `libappindicator`, and no `AppIndicator3` anywhere in the tree — do not reintroduce them.
 - **The tray is pure `Gio.DBus`.** `watchgui/tray.py` exports `org.kde.StatusNotifierItem` at `/StatusNotifierItem` plus `com.canonical.dbusmenu` at `/MenuBar`, owns `org.kde.StatusNotifierItem-<pid>-1`, and registers with `org.kde.StatusNotifierWatcher`. On GNOME this needs only the `appindicatorsupport@rgcjonas.gmail.com` extension (Shell ≥ 45 + `gnome-shell-extension-appindicator`). Icons are rendered with Pillow into SNI ARGB32 pixmaps, so no icon theme is required.
 - **Single BLE owner.** Both GUI processes talk to the watch **only** through `watchgui/client.py` → `watchd` Unix socket. They never import `watchctl.ble` or open BlueZ; `watchd` stays the sole GATT client.
-- **Studio boundary.** `watchgui/studio_model.py` is headless (no `gi`) and is the only place that calls `watchface.packer`/`digital`/`dynamic`. UI code must consume `StudioBuildResult`, never the packer directly, so `validate_package(..., raise_on_unsafe=True)` can never be bypassed.
+- **Studio boundary.** `watchgui/studio_model.py` is headless (no `gi`) and is the canonical compile path for both palette styles and declarative blueprints (`build_blueprint()` → `watchface.blueprint.compile_blueprint()`). UI code consumes `StudioBuildResult`; the direct-compile fallback in `watchgui/views/studio.py` still re-audits every package with `validate_package(..., raise_on_unsafe=True)`, so the anti-brick audit can never be bypassed.
+- **Gemini API key security.** The optional Gemini AI Studio key lives only in `watchgui/secrets_store.SecretStore` (GNOME Keyring first, `0600` local-file fallback) and is transmitted exclusively as the `X-Goog-Api-Key` request header by `watchgui/ai_designer.py`. **Never log, print, echo, or commit the key**: `PreferencesDialog` never pre-fills or displays it (persisted keys show as "saved" only), `redact_secret()` masks it in any surfaced text, and `AIDesignerError` messages are sanitized before they leave the client.
 - **DFU stays guarded.** Uploads go through `watchgui/dfu_worker.DFUWorker` → `RealtekDFUUploader` with `dry_run=True` by default; live flashing still requires the explicit `0x2799` confirmation, and the worker pauses/resumes `watchd` via `WatchdClient`. Section 1 rules apply unchanged to the GUI.
 
 ### Working Conventions for Agents
 - Keep all unit tests 100% offline (mock `DFUTransport` / D-Bus; never open Bluetooth sockets in `tests/`).
-- GUI/tray tests (`tests/test_watchgui_backend.py`, `tests/test_watchgui_tray.py`, `tests/test_studio_model.py`) must import `watchgui.*` headlessly: no `gi`, no `Gtk`, no session bus. Test the pure helpers (`format_tray_summary`, `render_sni_icon_pixmap`, `build_menu_items`, `dispatch_menu_action`, `StudioConfig`/`WatchfaceStudioModel`, `DFUWorker` with a fake transport) instead of widgets.
+- GUI/tray tests (`tests/test_watchgui_backend.py`, `tests/test_watchgui_tray.py`, `tests/test_studio_model.py`, `tests/test_design_gallery.py`, `tests/test_blueprint.py`, `tests/test_ai_designer.py`, `tests/test_watchgui_ui.py`) must import `watchgui.*` headlessly: no `gi`, no `Gtk`, no session bus (only `test_watchgui_ui.py` may probe `gi` behind an `ImportError` guard). Test the pure helpers (`format_tray_summary`, `render_sni_icon_pixmap`, `build_menu_items`, `dispatch_menu_action`, `StudioConfig`/`WatchfaceStudioModel`, `DesignGallery`/presets, `validate_blueprint`, `GeminiWatchfaceDesigner` with an `httpx.MockTransport`, `DFUWorker` with a fake transport) instead of widgets.
 - Whenever adding a new watchface layout, verify:
   1. `validate_package(pkg, raise_on_unsafe=True)` returns `valid=True, warnings=()`
   2. `len(pkg) % 4 == 0`
