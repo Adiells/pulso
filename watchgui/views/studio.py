@@ -104,11 +104,14 @@ ACCENT_PALETTES: dict[str, tuple[str, str]] = {
 
 AI_INSPIRATION_CHIPS: tuple[str, ...] = (
     "Cyberpunk neon rain",
-    "Minimal Swiss monochrome",
-    "Manjaro Linux terminal",
+    "Minimal Swiss mono",
+    "Manjaro terminal",
     "Retro Casio amber",
-    "Deep space telescope HUD",
-    "Forest emerald calm",
+)
+
+_AI_LOCALE_LABELS: tuple[str, ...] = (
+    "Português (SEG..DOM)",
+    "English (MON..SUN)",
 )
 
 ROLE_LABELS: dict[str, str] = {
@@ -1585,20 +1588,20 @@ class StudioView(Gtk.ScrolledWindow):
     # ----------------------------------------------------------------------
 
     def _build_ai_page(self) -> Gtk.Box:
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
 
         self._key_banner = Adw.Banner.new(
-            "No Gemini API key configured — use the free Web Prompt Builder below, or add a key."
+            "Add a Gemini API key to generate directly, or use the free web prompt below."
         )
-        self._key_banner.set_button_label("Configure API Key")
+        self._key_banner.set_button_label("Add API Key")
         self._key_banner.connect("button-clicked", lambda *_a: self.open_preferences())
         self._key_banner.set_revealed(False)
         page.append(self._key_banner)
 
-        # Idea / prompt
+        # Step 1: Describe your watchface
         idea_group = Adw.PreferencesGroup()
-        idea_group.set_title("Your Idea")
-        idea_group.set_description("Describe the watch face, or pick an inspiration chip")
+        idea_group.set_title("Describe Your Watchface")
+        idea_group.set_description("Describe colors, style, and what data you want on screen")
 
         self._idea_view = Gtk.TextView()
         self._idea_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
@@ -1608,7 +1611,8 @@ class StudioView(Gtk.ScrolledWindow):
         self._idea_view.set_right_margin(10)
         self._idea_view.add_css_class("pulso-textview")
         scroller = Gtk.ScrolledWindow()
-        scroller.set_min_content_height(96)
+        scroller.set_min_content_height(84)
+        scroller.set_max_content_height(140)
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.add_css_class("card")
         scroller.set_child(self._idea_view)
@@ -1617,105 +1621,130 @@ class StudioView(Gtk.ScrolledWindow):
         chips = Gtk.FlowBox()
         chips.set_selection_mode(Gtk.SelectionMode.NONE)
         chips.set_min_children_per_line(2)
-        chips.set_max_children_per_line(6)
-        chips.set_column_spacing(8)
-        chips.set_row_spacing(8)
-        chips.set_margin_top(10)
+        chips.set_max_children_per_line(4)
+        chips.set_column_spacing(6)
+        chips.set_row_spacing(6)
+        chips.set_margin_top(8)
         chips.set_halign(Gtk.Align.START)
         for text in AI_INSPIRATION_CHIPS:
             chip = Gtk.Button(label=text)
             chip.add_css_class("chip")
+            chip.add_css_class("chip-compact")
             chip.add_css_class("pill")
             chip.connect("clicked", self._on_idea_chip_clicked, text)
             chips.append(chip)
         idea_group.add(chips)
-
-        self._ai_locale_row = self._combo_row(
-            "Weekday language", ["Português (SEG..DOM)", "English (MON..SUN)"], lambda *_a: None
-        )
-        self._ai_locale_row.set_margin_top(10)
-        idea_group.add(self._ai_locale_row)
         page.append(idea_group)
 
-        # Direct Gemini
+        # Step 2: Generate (clear visual hierarchy)
         self._ai_group = Adw.PreferencesGroup()
-        self._ai_group.set_title("Generate with Gemini (in-app)")
-        self._ai_group.set_description("Uses the API key and models from Preferences")
 
-        buttons = Gtk.FlowBox()
-        buttons.set_selection_mode(Gtk.SelectionMode.NONE)
-        buttons.set_min_children_per_line(1)
-        buttons.set_max_children_per_line(3)
-        buttons.set_homogeneous(True)
-        buttons.set_column_spacing(8)
-        buttons.set_row_spacing(8)
+        actions_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
 
-        self._gen_btn = Gtk.Button(label="Generate Layout (JSON)")
+        self._gen_btn = Gtk.Button(label="Create Watchface")
         self._gen_btn.add_css_class("suggested-action")
+        self._gen_btn.add_css_class("pill")
+        self._gen_btn.add_css_class("ai-primary-btn")
+        self._gen_btn.set_hexpand(True)
         self._gen_btn.connect("clicked", self._on_generate_clicked)
-        self._refine_btn = Gtk.Button(label="Refine Current Layout")
-        self._refine_btn.connect("clicked", self._on_refine_clicked)
-        self._wall_btn = Gtk.Button(label="Generate Wallpaper (240×284)")
-        self._wall_btn.connect("clicked", self._on_wallpaper_clicked)
-        for button in (self._gen_btn, self._refine_btn, self._wall_btn):
-            buttons.append(button)
-        self._ai_group.add(buttons)
+        actions_box.append(self._gen_btn)
 
-        status = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        status.set_margin_top(10)
+        secondary_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        secondary_box.set_homogeneous(True)
+
+        self._refine_btn = Gtk.Button(label="Tweak Current")
+        self._refine_btn.connect("clicked", self._on_refine_clicked)
+        self._wall_btn = Gtk.Button(label="Generate Background")
+        self._wall_btn.connect("clicked", self._on_wallpaper_clicked)
+        secondary_box.append(self._refine_btn)
+        secondary_box.append(self._wall_btn)
+        actions_box.append(secondary_box)
+
+        self._ai_status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._ai_status_row.set_margin_top(4)
+        self._ai_status_row.set_visible(False)
         self._ai_spinner = Gtk.Spinner()
-        status.append(self._ai_spinner)
-        self._ai_status = Gtk.Label(label="Idle")
+        self._ai_spinner.set_visible(False)
+        self._ai_status_row.append(self._ai_spinner)
+        self._ai_status = Gtk.Label(label="")
         self._ai_status.set_halign(Gtk.Align.START)
         self._ai_status.set_wrap(True)
         self._ai_status.set_xalign(0.0)
         self._ai_status.add_css_class("dim-label")
-        status.append(self._ai_status)
-        self._ai_group.add(status)
+        self._ai_status_row.append(self._ai_status)
+        actions_box.append(self._ai_status_row)
+
+        self._ai_group.add(actions_box)
         page.append(self._ai_group)
 
-        # Web prompt builder
-        self._web_group = Adw.PreferencesGroup()
-        self._web_group.set_title("Web Prompt Builder (free, no API key)")
-        self._web_group.set_description(
-            "Copy an English prompt, run it in the Gemini / Claude / ChatGPT website, "
-            "then paste the JSON back here."
+        # Compact collapsible Options (keeps prompt -> generate flow uncluttered)
+        options_group = Adw.PreferencesGroup()
+        self._ai_options_expander = Adw.ExpanderRow()
+        self._ai_options_expander.set_title("Options")
+        self._ai_options_expander.set_subtitle(_AI_LOCALE_LABELS[0])
+        self._ai_options_expander.set_expanded(False)
+
+        self._ai_locale_row = self._combo_row(
+            "Weekday language", list(_AI_LOCALE_LABELS), self._on_ai_locale_changed
         )
+        self._ai_options_expander.add_row(self._ai_locale_row)
+        options_group.add(self._ai_options_expander)
+        page.append(options_group)
+
+        # Collapsible Web Prompt Builder (collapsed when an API key is configured)
+        self._web_group = Adw.PreferencesGroup()
+        self._web_expander = Adw.ExpanderRow()
+        self._web_expander.set_title("Use without API key (Gemini / ChatGPT / Claude web)")
+        self._web_expander.set_subtitle("Copy a ready-made prompt and paste the JSON back")
+        self._web_expander.set_expanded(False)
+
+        copy_row = Adw.PreferencesRow()
+        copy_row.set_activatable(False)
+        copy_row.set_selectable(False)
+        copy_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        copy_box.set_margin_top(10)
+        copy_box.set_margin_bottom(10)
+        copy_box.set_margin_start(12)
+        copy_box.set_margin_end(12)
+
+        copy_heading = Gtk.Label(label="1. Copy prompt")
+        copy_heading.set_halign(Gtk.Align.START)
+        copy_heading.add_css_class("caption-heading")
+        copy_box.append(copy_heading)
+
+        copy_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        copy_buttons.set_homogeneous(True)
+        copy_bp = Gtk.Button(label="Copy Layout Prompt")
+        copy_bp.set_tooltip_text("Copy a ready-made watchface layout prompt for any web AI")
+        copy_bp.connect("clicked", self._on_copy_blueprint_prompt)
+        copy_img = Gtk.Button(label="Copy Background Prompt")
+        copy_img.set_tooltip_text(
+            "Copy a 240×284 wallpaper prompt; save the image and load it in Visual Editor → Choose Photo"
+        )
+        copy_img.connect("clicked", self._on_copy_wallpaper_prompt)
+        copy_buttons.append(copy_bp)
+        copy_buttons.append(copy_img)
+        copy_box.append(copy_buttons)
+        copy_row.set_child(copy_box)
+        self._web_expander.add_row(copy_row)
 
         self._include_current_row = Adw.SwitchRow()
-        self._include_current_row.set_title("Include current layout")
-        self._include_current_row.set_subtitle("Refine the design on screen instead of creating a new one")
-        self._web_group.add(self._include_current_row)
+        self._include_current_row.set_title("Refine current layout")
+        self._include_current_row.set_subtitle("Adjust the watchface on screen instead of starting fresh")
+        self._web_expander.add_row(self._include_current_row)
 
-        web_buttons = Gtk.FlowBox()
-        web_buttons.set_selection_mode(Gtk.SelectionMode.NONE)
-        web_buttons.set_min_children_per_line(1)
-        web_buttons.set_max_children_per_line(3)
-        web_buttons.set_homogeneous(True)
-        web_buttons.set_column_spacing(8)
-        web_buttons.set_row_spacing(8)
-        web_buttons.set_margin_top(6)
-        copy_bp = Gtk.Button(label="Copy Blueprint Prompt (EN)")
-        copy_bp.connect("clicked", self._on_copy_blueprint_prompt)
-        copy_img = Gtk.Button(label="Copy Wallpaper Prompt (EN)")
-        copy_img.connect("clicked", self._on_copy_wallpaper_prompt)
-        paste = Gtk.Button(label="Paste JSON Blueprint")
-        paste.add_css_class("suggested-action")
-        paste.connect("clicked", self._on_paste_json_clicked)
-        for button in (copy_bp, copy_img, paste):
-            web_buttons.append(button)
-        self._web_group.add(web_buttons)
+        paste_row = Adw.ActionRow()
+        paste_row.set_title("2. Paste JSON result")
+        paste_row.set_subtitle("Reads the assistant's JSON reply from clipboard")
+        paste_btn = Gtk.Button(label="Paste JSON Result")
+        paste_btn.add_css_class("suggested-action")
+        paste_btn.set_valign(Gtk.Align.CENTER)
+        paste_btn.connect("clicked", self._on_paste_json_clicked)
+        paste_row.add_suffix(paste_btn)
+        paste_row.set_activatable_widget(paste_btn)
+        self._web_expander.add_row(paste_row)
 
-        tip = Gtk.Label(
-            label="Wallpaper tip: generate the image on the web, save it, then use "
-            "Visual Editor → Choose Photo."
-        )
-        tip.add_css_class("dim-label")
-        tip.add_css_class("caption")
-        tip.set_wrap(True)
-        tip.set_xalign(0.0)
-        tip.set_margin_top(8)
-        self._web_group.add(tip)
+        self._web_group.add(self._web_expander)
         page.append(self._web_group)
         return page
 
@@ -1729,6 +1758,10 @@ class StudioView(Gtk.ScrolledWindow):
     def _on_idea_chip_clicked(self, _btn: Gtk.Button, text: str) -> None:
         self._idea_view.get_buffer().set_text(text)
 
+    def _on_ai_locale_changed(self, *_args: Any) -> None:
+        idx = min(int(self._ai_locale_row.get_selected()), len(_AI_LOCALE_LABELS) - 1)
+        self._ai_options_expander.set_subtitle(_AI_LOCALE_LABELS[idx])
+
     def _ai_locale(self) -> str:
         return LOCALES[min(int(self._ai_locale_row.get_selected()), len(LOCALES) - 1)]
 
@@ -1739,26 +1772,44 @@ class StudioView(Gtk.ScrolledWindow):
         def _done(has_key: bool | None, error: Exception | None) -> None:
             self._has_api_key = bool(has_key) and error is None
             self._key_banner.set_revealed(not self._has_api_key)
+            self._web_expander.set_expanded(not self._has_api_key)
             if self._has_api_key:
                 self._web_group.remove_css_class("web-builder-highlight")
+                if not self._ai_busy and self._ai_status.get_label() == "No API key configured":
+                    self._set_ai_busy(False)
             else:
                 self._web_group.add_css_class("web-builder-highlight")
-            for button in (self._gen_btn, self._refine_btn, self._wall_btn):
+            tooltips = {
+                self._gen_btn: "Generate a complete new watchface layout from your prompt",
+                self._refine_btn: "Adjust the watchface currently on screen using your prompt",
+                self._wall_btn: "Generate a 240×284 AI wallpaper behind the current digits",
+            }
+            for button, tip in tooltips.items():
                 button.set_tooltip_text(
-                    None if self._has_api_key else "Add your Gemini API key in Preferences first"
+                    tip if self._has_api_key else "Add your Gemini API key in Preferences first"
                 )
 
         _run_in_thread(store.has_gemini_api_key, _done, self._alive)
 
-    def _set_ai_busy(self, busy: bool, message: str = "") -> None:
+    def _set_ai_busy(self, busy: bool, message: str = "", *, is_error: bool = False) -> None:
         self._ai_busy = busy
         for button in (self._gen_btn, self._refine_btn, self._wall_btn):
             button.set_sensitive(not busy)
         if busy:
+            self._ai_spinner.set_visible(True)
             self._ai_spinner.start()
         else:
             self._ai_spinner.stop()
-        self._ai_status.set_label(message or "Idle")
+            self._ai_spinner.set_visible(False)
+        text = message.strip()
+        if is_error:
+            self._ai_status.remove_css_class("dim-label")
+            self._ai_status.add_css_class("error")
+        else:
+            self._ai_status.remove_css_class("error")
+            self._ai_status.add_css_class("dim-label")
+        self._ai_status.set_label(text)
+        self._ai_status_row.set_visible(busy or bool(text))
 
     def _run_ai_job(
         self,
@@ -1787,13 +1838,13 @@ class StudioView(Gtk.ScrolledWindow):
 
         def _done(result: Any, error: Exception | None) -> None:
             if isinstance(error, _MissingKeyError):
-                self._set_ai_busy(False, "No API key configured")
+                self._set_ai_busy(False, "No API key configured", is_error=True)
                 self._toast("Add your Gemini API key in Preferences first")
                 self.refresh_ai_state()
                 self.open_preferences()
                 return
             if error is not None:
-                self._set_ai_busy(False, f"{label} failed: {error}")
+                self._set_ai_busy(False, f"{label} failed: {error}", is_error=True)
                 self._toast(f"{label} failed: {error}")
                 return
             self._set_ai_busy(False, f"{label} done")
