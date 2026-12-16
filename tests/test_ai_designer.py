@@ -58,7 +58,7 @@ class SecretStoreTests(unittest.TestCase):
 class PromptTests(unittest.TestCase):
     def test_blueprint_prompt_is_english_and_has_schema_and_constraints(self):
         text = build_web_blueprint_prompt("A clean face")
-        for phrase in ("240x284", "WatchfaceBlueprint", "2*w", "3*w", "5*w", "at most 14", "zero bounding-box overlap", "ONLY one raw valid JSON"):
+        for phrase in ("240x284", "WatchfaceBlueprint", "2*w", "3*w", "5*w", "at most 14", "zero bounding-box overlap", "ONLY one raw valid JSON", "w is ALWAYS the width of ONE SINGLE DIGIT", "NEVER the total width"):
             self.assertIn(phrase, text)
         for phrase in ("schema_version", "hour_tens", "minute_units", "background", "shapes", '"color_top"', '"font_weight"'):
             self.assertIn(phrase, text)
@@ -117,6 +117,7 @@ class GeminiTests(unittest.TestCase):
         self.assertEqual(result, blueprint())
         self.assertEqual(len(calls), 2)
         self.assertIn("overlap", calls[1].read().decode())
+        self.assertIn("w is ALWAYS the width of ONE SINGLE DIGIT", calls[1].read().decode())
         self.assertEqual(calls[0].headers["x-goog-api-key"], self.KEY)
 
     def test_generate_valid_blueprint_single_request(self):
@@ -185,7 +186,7 @@ class GeminiTests(unittest.TestCase):
         self.assertNotIn(self.KEY,str(req.url))
         payload=json.loads(req.read())
         meta=payload["contents"][0]["parts"][0]["text"]
-        for phrase in ("WatchfaceBlueprint", "hour_tens", "240×284", "at most 14", "month/day=2*w", "steps=5*w", "zero widget overlap", "ONLY the raw JSON"):
+        for phrase in ("WatchfaceBlueprint", "hour_tens", "240×284", "at most 14", "month/day=2*w", "steps=5*w", "zero widget overlap", "ONLY the raw JSON", "w is ALWAYS the width of ONE SINGLE DIGIT", "NEVER the total width", "battery w=14", "day/month w=12"):
             self.assertIn(phrase,meta)
         self.assertEqual(prompt,"Create a complete JSON face.")
         empty=self.make_designer(lambda request: httpx.Response(200,json={"candidates":[{"content":{"parts":[{"text":" ```\n``` "}]}}]}))

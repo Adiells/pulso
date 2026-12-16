@@ -17,6 +17,7 @@ DEFAULT_IMAGE_MODEL = "gemini-3.1-flash-image"
 AVAILABLE_IMAGE_MODELS = ("gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image", "gemini-nano-banana-3", "gemini-2.5-flash-image")
 _ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 _MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"
+_DIGIT_WIDTH_RULE = "CRITICAL: w is ALWAYS the width of ONE SINGLE DIGIT (10..22 px for small metrics like battery/steps/heart_rate/day/month; 34..52 px for big hour/minute digits) — NEVER the total width of the whole field! Example: battery w=14 (expanded 3*14=42px), steps w=14 (expanded 5*14=70px), day/month w=12 (expanded 2*12=24px)."
 
 
 class AIDesignerError(RuntimeError):
@@ -46,7 +47,7 @@ Use the actual WatchfaceBlueprint schema below. Set schema_version to 1; include
 {BLUEPRINT_SCHEMA_DOC}
 Exact schema example (all keys and values follow WatchfaceBlueprint.from_dict):
 {{"schema_version":1,"name":"Night Grid","description":"","background":{{"type":"grid","color_top":"#050A12","color_bottom":"#050A12","grid_color":"#10202A","grid_step":16,"image_path":null,"image_darken":0.45,"brackets_color":"#0096A8"}},"shapes":[{{"kind":"rounded_rect","x0":12,"y0":18,"x1":228,"y1":70,"color":"#00E5FF","fill":"#08131B","border":"#00E5FF","width":1,"radius":6,"chamfer":8,"text":"","font_size":10,"font_weight":"bold","icon_name":"","segments":10,"lit_segments":0}}],"widgets":[{{"role":"hour_tens","x":55,"y":104,"w":28,"h":42,"font_size":34,"font_weight":"bold","color":"#F4F8FF","outline_color":null,"fill_color":null,"colon_style":"square","locale":"{locale}"}}]}}
-Coordinates and sizes are integers in pixels. Use at most 14 widgets. Every widget must fit inside the 240x284 canvas and widgets must have zero bounding-box overlap. Reserve space for live data. Digit width multipliers: day and month each require 2*w; battery and heart_rate each require 3*w; steps requires 5*w, where w is the single digit glyph width. Check full expanded bounds. Keep the design legible on a 240x284 AMOLED display.
+Coordinates and sizes are integers in pixels. Use at most 14 widgets. Every widget must fit inside the 240x284 canvas and widgets must have zero bounding-box overlap. Reserve space for live data. {_DIGIT_WIDTH_RULE} Digit width multipliers: day and month each require 2*w; battery and heart_rate each require 3*w; steps requires 5*w. Check full expanded bounds. Keep the design legible on a 240x284 AMOLED display.
 User idea: {user_idea.strip()}{refine}"""
 
 
@@ -175,7 +176,7 @@ class GeminiWatchfaceDesigner:
         if not errors:
             return initial
         safe_errors = [str(error).replace(api_key, "[redacted]") if api_key else str(error) for error in errors]
-        repair_prompt = "Repair this WatchfaceBlueprint JSON. Return only the corrected raw JSON. Validation errors:\n" + "\n".join(safe_errors) + "\nInvalid JSON:\n" + json.dumps(initial, ensure_ascii=False)
+        repair_prompt = "Repair this WatchfaceBlueprint JSON. Return only the corrected raw JSON. " + _DIGIT_WIDTH_RULE + " Validation errors:\n" + "\n".join(safe_errors) + "\nInvalid JSON:\n" + json.dumps(initial, ensure_ascii=False)
         repaired = extract_json_object(self._text(self._post(model, api_key, [{"role": "user", "parts": [{"text": repair_prompt}]}], generation_config={"responseMimeType": "application/json"})))
         try:
             errors = check(repaired)
@@ -246,7 +247,7 @@ Design constraints and rough idea:
         context = "\nCurrent blueprint to refine:\n" + json.dumps(current_blueprint, ensure_ascii=False) if current_blueprint is not None else ""
         meta_prompt = f"""Act as an expert smartwatch UI architect and prompt engineer. Expand the user's idea, whether Portuguese or English, into ONE complete, copy-paste-ready English prompt for Claude, ChatGPT, or Gemini Web. That prompt must make the external AI output a single raw valid WatchfaceBlueprint JSON file defining the FULL WearPro c63C2 watchface: background, geometric cards/dividers/frames, palette, typography, and non-overlapping live widgets.
 Embed this exact schema description: {BLUEPRINT_SCHEMA_DOC}
-Canvas is exactly 240×284. Use at most 14 widgets. The only widget role names are: {", ".join(ROLES)}. Digit width multipliers are month/day=2*w, battery/heart_rate=3*w, steps=5*w. Require zero widget overlap, all expanded bounds within canvas, strict #RRGGBB colors, schema_version 1, and only keys from this example schema:
+Canvas is exactly 240×284. Use at most 14 widgets. The only widget role names are: {", ".join(ROLES)}. {_DIGIT_WIDTH_RULE} Digit width multipliers are month/day=2*w, battery/heart_rate=3*w, steps=5*w. Require zero widget overlap, all expanded bounds within canvas, strict #RRGGBB colors, schema_version 1, and only keys from this example schema:
 {example}
 Tell the external AI to return ONLY the raw JSON object (or a downloadable .json file), with zero commentary or Markdown fences.
 User idea: {user_idea.strip()}{context}"""
