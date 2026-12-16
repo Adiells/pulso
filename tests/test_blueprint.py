@@ -7,6 +7,16 @@ from watchface.packer import validate_package, unpack_watchface_payload, REALTEK
 from watchface.dynamic import render_dynamic_composite
 
 class BlueprintTests(unittest.TestCase):
+    def test_from_dict_ignores_unknown_keys_and_normalizes_background_alias(self):
+        raw={"schema_version":1,"id":"x","label":"ignored","background":{"type":"solid","primary_color":"#123456","comment":"ok"},"shapes":[{"kind":"rect","x0":1,"notes":"ok"}],"widgets":[{"role":"hour_tens","x":0,"y":0,"w":10,"h":20,"id":"widget"}]}
+        bp=WatchfaceBlueprint.from_dict(raw)
+        self.assertEqual(bp.background.color_top,"#123456")
+        self.assertEqual(bp.shapes[0].x0,1)
+        self.assertEqual(bp.widgets[0].role,"hour_tens")
+        self.assertEqual(validate_blueprint(bp),[])
+        raw["background"]["primary_color"]="not-a-color"
+        self.assertEqual(WatchfaceBlueprint.from_dict(raw).background.color_top,"#000000")
+
     def test_round_trip(self):
         bp=WatchfaceBlueprint(widgets=(WidgetSpec('hour_tens',0,0,10,20),))
         self.assertEqual(WatchfaceBlueprint.from_json(bp.to_json()),bp)

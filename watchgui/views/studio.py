@@ -1724,9 +1724,9 @@ class StudioView(Gtk.ScrolledWindow):
             child = child.get_next_sibling()
         actions_box.append(secondary_box)
 
-        self._craft_prompt_btn = Gtk.Button(label="Craft Image Prompt (AI)")
+        self._craft_prompt_btn = Gtk.Button(label="Craft Watchface Prompt")
         self._craft_prompt_btn.set_hexpand(True)
-        self._craft_prompt_btn.set_tooltip_text("Use Gemini (API key) to write a tailored English prompt for external image generators")
+        self._craft_prompt_btn.set_tooltip_text("Use Gemini (API key) to write a tailored English prompt for external AIs (Claude/ChatGPT/Gemini Web) to output a complete WatchfaceBlueprint .json")
         self._craft_prompt_btn.connect("clicked", self._on_craft_prompt_clicked)
         actions_box.append(self._craft_prompt_btn)
 
@@ -1765,11 +1765,15 @@ class StudioView(Gtk.ScrolledWindow):
         self._copy_crafted_prompt_btn = Gtk.Button(label="Copy Prompt")
         self._copy_crafted_prompt_btn.set_hexpand(True)
         self._copy_crafted_prompt_btn.connect("clicked", self._on_copy_crafted_prompt_clicked)
-        self._import_crafted_image_btn = Gtk.Button(label="Import Generated Image…")
-        self._import_crafted_image_btn.set_hexpand(True)
-        self._import_crafted_image_btn.connect("clicked", self._on_import_crafted_image_clicked)
+        self._paste_crafted_json_btn = Gtk.Button(label="Paste JSON")
+        self._paste_crafted_json_btn.set_hexpand(True)
+        self._paste_crafted_json_btn.connect("clicked", self._on_paste_json_clicked)
+        self._import_crafted_json_btn = Gtk.Button(label="Import .json…")
+        self._import_crafted_json_btn.set_hexpand(True)
+        self._import_crafted_json_btn.connect("clicked", self._on_import_clicked)
         prompt_actions.append(self._copy_crafted_prompt_btn)
-        prompt_actions.append(self._import_crafted_image_btn)
+        prompt_actions.append(self._paste_crafted_json_btn)
+        prompt_actions.append(self._import_crafted_json_btn)
         child = prompt_actions.get_first_child()
         while child is not None:
             child.set_focusable(False)
@@ -1914,7 +1918,7 @@ class StudioView(Gtk.ScrolledWindow):
                 self._gen_btn: "Generate a complete new watchface layout from your prompt",
                 self._refine_btn: "Adjust the watchface currently on screen using your prompt",
                 self._wall_btn: "Generate a 240×284 AI wallpaper behind the current digits",
-                self._craft_prompt_btn: "Use Gemini (API key) to write a tailored English prompt for external image generators",
+                self._craft_prompt_btn: "Use Gemini (API key) to write a tailored English prompt for external AIs to output a complete WatchfaceBlueprint .json",
             }
             for button, tip in tooltips.items():
                 button.set_tooltip_text(
@@ -2070,10 +2074,11 @@ class StudioView(Gtk.ScrolledWindow):
             boxes = []
 
         def _work(key: str, prefs: dict[str, Any]) -> str:
-            return GeminiWatchfaceDesigner().craft_external_image_prompt(
+            return GeminiWatchfaceDesigner().craft_external_watchface_prompt(
                 idea,
                 key,
-                widget_boxes=boxes,
+                current_blueprint=copy.deepcopy(self._bp) if self._include_current_row.get_active() else None,
+                locale=self._ai_locale(),
                 model=prefs.get("blueprint_model", DEFAULT_BLUEPRINT_MODEL),
             )
 
@@ -2082,7 +2087,7 @@ class StudioView(Gtk.ScrolledWindow):
             self._crafted_prompt_box.set_visible(True)
             self._copy_to_clipboard(prompt, "AI prompt ready & copied to clipboard!")
 
-        self._run_ai_job("Craft image prompt", _work, _success)
+        self._run_ai_job("Craft watchface prompt", _work, _success)
 
     def _on_copy_crafted_prompt_clicked(self, _btn: Gtk.Button) -> None:
         buffer = self._crafted_prompt_view.get_buffer()

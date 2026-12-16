@@ -60,7 +60,7 @@ class PromptTests(unittest.TestCase):
         text = build_web_blueprint_prompt("A clean face")
         for phrase in ("240x284", "WatchfaceBlueprint", "2*w", "3*w", "5*w", "at most 14", "zero bounding-box overlap", "ONLY one raw valid JSON"):
             self.assertIn(phrase, text)
-        for phrase in ("schema_version", "hour_tens", "minute_units", "background", "shapes"):
+        for phrase in ("schema_version", "hour_tens", "minute_units", "background", "shapes", '"color_top"', '"font_weight"'):
             self.assertIn(phrase, text)
         self.assertEqual(DEFAULT_BLUEPRINT_MODEL, "gemini-3.5-flash-lite")
         self.assertEqual(AVAILABLE_BLUEPRINT_MODELS, ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest", "gemini-pro-latest"))
@@ -174,12 +174,32 @@ class GeminiTests(unittest.TestCase):
             bad.craft_external_image_prompt("stars", self.KEY)
         self.assertNotIn(self.KEY, str(caught.exception))
 
+    def test_craft_external_watchface_prompt_security_and_fences(self):
+        seen={}
+        def handler(request):
+            seen["request"]=request
+            return httpx.Response(200,json={"candidates":[{"content":{"parts":[{"text":"  ```text\nCreate a complete JSON face.\n```  "}]}}]})
+        prompt=self.make_designer(handler).craft_external_watchface_prompt("noite azul",self.KEY)
+        req=seen["request"]
+        self.assertEqual(req.headers["X-Goog-Api-Key"],self.KEY)
+        self.assertNotIn(self.KEY,str(req.url))
+        payload=json.loads(req.read())
+        meta=payload["contents"][0]["parts"][0]["text"]
+        for phrase in ("WatchfaceBlueprint", "hour_tens", "240×284", "at most 14", "month/day=2*w", "steps=5*w", "zero widget overlap", "ONLY the raw JSON"):
+            self.assertIn(phrase,meta)
+        self.assertEqual(prompt,"Create a complete JSON face.")
+        empty=self.make_designer(lambda request: httpx.Response(200,json={"candidates":[{"content":{"parts":[{"text":" ```\n``` "}]}}]}))
+        with self.assertRaises(AIDesignerError): empty.craft_external_watchface_prompt("x",self.KEY)
+        bad=self.make_designer(lambda request: httpx.Response(403,json={"error":{"message":f"Denied {self.KEY}"}}))
+        with self.assertRaises(AIDesignerError) as caught: bad.craft_external_watchface_prompt("x",self.KEY)
+        self.assertNotIn(self.KEY,str(caught.exception))
+
 
 class StudioWiringTests(unittest.TestCase):
     def test_prompt_action_and_import_wiring_exist(self):
         source = Path(__file__).parents[1] / "watchgui" / "views" / "studio.py"
         text = source.read_text(encoding="utf8")
-        for phrase in ("craft_external_image_prompt", "compute_widget_boxes", "Craft Image Prompt (AI)", "self._crafted_prompt_box.set_visible(False)", "AI prompt ready & copied to clipboard!", "Copy Prompt", "Import Generated Image…", "self._on_choose_photo_clicked(_btn)"):
+        for phrase in ("craft_external_watchface_prompt", "Craft Watchface Prompt", "self._crafted_prompt_box.set_visible(False)", "AI prompt ready & copied to clipboard!", "Copy Prompt", "Paste JSON", "Import .json…", "self._on_paste_json_clicked", "self._on_import_clicked"):
             self.assertIn(phrase, text)
 
 

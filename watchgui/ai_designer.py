@@ -44,6 +44,8 @@ def build_web_blueprint_prompt(user_idea: str, *, current_blueprint: dict | None
 Canvas is exactly 240x284 pixels (portrait). Return ONLY one raw valid JSON object, without Markdown fences or commentary.
 Use the actual WatchfaceBlueprint schema below. Set schema_version to 1; include background, shapes, and widgets. Widget role must be one of: {", ".join(ROLES)}. Use locale \"{locale}\" on weekday widgets.
 {BLUEPRINT_SCHEMA_DOC}
+Exact schema example (all keys and values follow WatchfaceBlueprint.from_dict):
+{{"schema_version":1,"name":"Night Grid","description":"","background":{{"type":"grid","color_top":"#050A12","color_bottom":"#050A12","grid_color":"#10202A","grid_step":16,"image_path":null,"image_darken":0.45,"brackets_color":"#0096A8"}},"shapes":[{{"kind":"rounded_rect","x0":12,"y0":18,"x1":228,"y1":70,"color":"#00E5FF","fill":"#08131B","border":"#00E5FF","width":1,"radius":6,"chamfer":8,"text":"","font_size":10,"font_weight":"bold","icon_name":"","segments":10,"lit_segments":0}}],"widgets":[{{"role":"hour_tens","x":55,"y":104,"w":28,"h":42,"font_size":34,"font_weight":"bold","color":"#F4F8FF","outline_color":null,"fill_color":null,"colon_style":"square","locale":"{locale}"}}]}}
 Coordinates and sizes are integers in pixels. Use at most 14 widgets. Every widget must fit inside the 240x284 canvas and widgets must have zero bounding-box overlap. Reserve space for live data. Digit width multipliers: day and month each require 2*w; battery and heart_rate each require 3*w; steps requires 5*w, where w is the single digit glyph width. Check full expanded bounds. Keep the design legible on a 240x284 AMOLED display.
 User idea: {user_idea.strip()}{refine}"""
 
@@ -234,4 +236,25 @@ Design constraints and rough idea:
             result = fenced.group(1).strip()
         if not result:
             raise AIDesignerError("Gemini returned an empty image prompt")
+        return result
+
+    def craft_external_watchface_prompt(
+        self, user_idea: str, api_key: str, *, current_blueprint: dict | None = None,
+        locale: str = "pt", model: str = DEFAULT_BLUEPRINT_MODEL,
+    ) -> str:
+        example = build_web_blueprint_prompt("example", locale=locale).split("Exact schema example (all keys and values follow WatchfaceBlueprint.from_dict):\n", 1)[1].split("\nCoordinates", 1)[0]
+        context = "\nCurrent blueprint to refine:\n" + json.dumps(current_blueprint, ensure_ascii=False) if current_blueprint is not None else ""
+        meta_prompt = f"""Act as an expert smartwatch UI architect and prompt engineer. Expand the user's idea, whether Portuguese or English, into ONE complete, copy-paste-ready English prompt for Claude, ChatGPT, or Gemini Web. That prompt must make the external AI output a single raw valid WatchfaceBlueprint JSON file defining the FULL WearPro c63C2 watchface: background, geometric cards/dividers/frames, palette, typography, and non-overlapping live widgets.
+Embed this exact schema description: {BLUEPRINT_SCHEMA_DOC}
+Canvas is exactly 240×284. Use at most 14 widgets. The only widget role names are: {", ".join(ROLES)}. Digit width multipliers are month/day=2*w, battery/heart_rate=3*w, steps=5*w. Require zero widget overlap, all expanded bounds within canvas, strict #RRGGBB colors, schema_version 1, and only keys from this example schema:
+{example}
+Tell the external AI to return ONLY the raw JSON object (or a downloadable .json file), with zero commentary or Markdown fences.
+User idea: {user_idea.strip()}{context}"""
+        response = self._post(model, api_key, [{"role": "user", "parts": [{"text": meta_prompt}]}])
+        result = self._text(response).strip()
+        fenced = re.fullmatch(r"```(?:\w+)?\s*(.*?)\s*```", result, flags=re.IGNORECASE | re.DOTALL)
+        if fenced:
+            result = fenced.group(1).strip()
+        if not result:
+            raise AIDesignerError("Gemini returned an empty watchface prompt")
         return result

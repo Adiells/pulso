@@ -1,6 +1,7 @@
 """Validated declarative compiler for c63C2 WearPro watchfaces."""
 from __future__ import annotations
 import json, re
+from dataclasses import fields
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -20,33 +21,46 @@ ROLES = {
 }
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
+def _known_fields(cls, data):
+    if not isinstance(data, dict):
+        raise TypeError(f"{cls.__name__} must be an object")
+    names = {item.name for item in fields(cls)}
+    return {key: value for key, value in data.items() if key in names}
+
 @dataclass(frozen=True)
 class BackgroundSpec:
     type: str = "solid"; color_top: str = "#000000"; color_bottom: str = "#000000"; grid_color: str = "#0D1A22"; grid_step: int = 16; image_path: str|None = None; image_darken: float = .45; brackets_color: str|None = "#0096A8"
     def to_dict(self): return vars(self)
     @classmethod
-    def from_dict(cls,d): return cls(**d)
+    def from_dict(cls,d):
+        values = _known_fields(cls, d)
+        if "color_top" not in values:
+            alias = d.get("primary_color", d.get("color"))
+            if isinstance(alias, str) and _HEX.fullmatch(alias): values["color_top"] = alias
+        return cls(**values)
 
 @dataclass(frozen=True)
 class ShapeSpec:
     kind: str; x0:int=0; y0:int=0; x1:int=0; y1:int=0; color:str="#00E5FF"; fill:str|None=None; border:str|None=None; width:int=1; radius:int=6; chamfer:int=8; text:str=""; font_size:int=10; font_weight:str="bold"; icon_name:str=""; segments:int=10; lit_segments:int=0
     def to_dict(self): return vars(self)
     @classmethod
-    def from_dict(cls,d): return cls(**d)
+    def from_dict(cls,d): return cls(**_known_fields(cls, d))
 
 @dataclass(frozen=True)
 class WidgetSpec:
     role:str; x:int; y:int; w:int; h:int; font_size:int=20; font_weight:str="bold"; color:str="#F4F8FF"; outline_color:str|None=None; fill_color:str|None=None; colon_style:str="square"; locale:str="pt"
     def to_dict(self): return vars(self)
     @classmethod
-    def from_dict(cls,d): return cls(**d)
+    def from_dict(cls,d): return cls(**_known_fields(cls, d))
 
 @dataclass(frozen=True)
 class WatchfaceBlueprint:
     schema_version:int=1; name:str="Custom Design"; description:str=""; background:BackgroundSpec=field(default_factory=BackgroundSpec); shapes:tuple[ShapeSpec,...]=(); widgets:tuple[WidgetSpec,...]=()
     def to_dict(self): return {"schema_version":self.schema_version,"name":self.name,"description":self.description,"background":self.background.to_dict(),"shapes":[s.to_dict() for s in self.shapes],"widgets":[w.to_dict() for w in self.widgets]}
     @classmethod
-    def from_dict(cls,d): return cls(d.get('schema_version',1),d.get('name','Custom Design'),d.get('description',''),BackgroundSpec.from_dict(d.get('background',{})),tuple(ShapeSpec.from_dict(x) for x in d.get('shapes',[])),tuple(WidgetSpec.from_dict(x) for x in d.get('widgets',[])))
+    def from_dict(cls,d):
+        values = _known_fields(cls, d)
+        return cls(values.get('schema_version',1),values.get('name','Custom Design'),values.get('description',''),BackgroundSpec.from_dict(values.get('background',{})),tuple(ShapeSpec.from_dict(x) for x in values.get('shapes',[])),tuple(WidgetSpec.from_dict(x) for x in values.get('widgets',[])))
     def to_json(self): return json.dumps(self.to_dict(), sort_keys=True, indent=2)
     @classmethod
     def from_json(cls,text): return cls.from_dict(json.loads(text))
