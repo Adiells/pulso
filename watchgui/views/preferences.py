@@ -22,7 +22,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, GLib, Gtk, Pango
 
 from watchgui.ai_designer import (
     AVAILABLE_BLUEPRINT_MODELS,
@@ -120,22 +120,34 @@ class PreferencesDialog(_PrefsBase):  # type: ignore[misc, valid-type]
         group.add(self._key_row)
 
         self._status_row = Adw.ActionRow()
+        self._status_row.set_use_markup(False)
         self._status_row.set_title("Status")
         self._status_row.set_subtitle("Checking…")
+        self._status_row.set_subtitle_lines(2)
         self._status_pill = Gtk.Label(label="…")
         self._status_pill.set_valign(Gtk.Align.CENTER)
+        self._status_pill.set_ellipsize(Pango.EllipsizeMode.END)
+        self._status_pill.set_max_width_chars(14)
         self._status_pill.add_css_class("status-pill-off")
         self._status_row.add_suffix(self._status_pill)
         group.add(self._status_row)
 
         self._backend_row = Adw.ActionRow()
+        self._backend_row.set_use_markup(False)
         self._backend_row.set_title("Storage backend")
         self._backend_row.set_subtitle("Detecting…")
+        self._backend_row.set_subtitle_lines(2)
         group.add(self._backend_row)
 
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        buttons = Gtk.FlowBox()
+        buttons.set_selection_mode(Gtk.SelectionMode.NONE)
+        buttons.set_min_children_per_line(1)
+        buttons.set_max_children_per_line(3)
         buttons.set_homogeneous(True)
+        buttons.set_column_spacing(8)
+        buttons.set_row_spacing(8)
         buttons.set_margin_top(6)
+        buttons.set_activate_on_single_click(False)
 
         self._save_btn = Gtk.Button(label="Save")
         self._save_btn.add_css_class("suggested-action")
@@ -151,6 +163,11 @@ class PreferencesDialog(_PrefsBase):  # type: ignore[misc, valid-type]
         self._clear_btn.add_css_class("destructive-action")
         self._clear_btn.connect("clicked", self._on_clear_clicked)
         buttons.append(self._clear_btn)
+
+        child = buttons.get_first_child()
+        while child is not None:
+            child.set_focusable(False)
+            child = child.get_next_sibling()
 
         group.add(buttons)
         return group
@@ -214,6 +231,7 @@ class PreferencesDialog(_PrefsBase):  # type: ignore[misc, valid-type]
             self._status_pill.remove_css_class(cls)
         self._status_pill.add_css_class(css)
         self._status_row.set_subtitle(subtitle)
+        self._status_row.set_tooltip_text(subtitle)
 
     # -- key status ----------------------------------------------------------
 
@@ -234,6 +252,7 @@ class PreferencesDialog(_PrefsBase):  # type: ignore[misc, valid-type]
             else:
                 self._set_status("No key", "Paste a key above and press Save", "status-pill-off")
             self._backend_row.set_subtitle(backend)
+            self._backend_row.set_tooltip_text(backend)
 
         self._run_async(_work, _done)
 

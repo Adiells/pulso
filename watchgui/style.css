@@ -38,13 +38,18 @@
 .ring-percent {
   font-family: "JetBrains Mono", monospace;
   font-variant-numeric: tabular-nums;
-  font-size: 34px;
+  font-size: 30px;
   font-weight: 800;
 }
 
 .ring-caption {
-  font-size: 0.85em;
+  font-size: 0.82em;
   opacity: 0.65;
+}
+
+.pomo-btn {
+  padding: 6px 14px;
+  min-height: 32px;
 }
 
 /* ---------------------------------------------------------------------------
@@ -121,8 +126,8 @@
  * ------------------------------------------------------------------------- */
 
 .chip {
-  padding: 4px 14px;
-  min-height: 26px;
+  padding: 4px 12px;
+  min-height: 28px;
   background-color: alpha(#22d3ee, 0.12);
   border: 1px solid alpha(#22d3ee, 0.35);
 }
@@ -132,8 +137,8 @@
 }
 
 .chip-compact {
-  padding: 3px 12px;
-  min-height: 24px;
+  padding: 4px 11px;
+  min-height: 26px;
   font-size: 0.88em;
 }
 
@@ -175,7 +180,7 @@
 .status-pill-warn,
 .status-pill-off {
   border-radius: 999px;
-  padding: 2px 10px;
+  padding: 3px 10px;
   font-size: 0.85em;
   font-weight: 600;
 }
@@ -205,9 +210,9 @@
 .audit-badge-ok,
 .audit-badge-bad,
 .audit-badge-busy {
-  border-radius: 999px;
-  padding: 3px 12px;
-  font-size: 0.85em;
+  border-radius: 14px;
+  padding: 4px 12px;
+  font-size: 0.82em;
   font-weight: 700;
   font-family: "JetBrains Mono", monospace;
 }

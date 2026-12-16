@@ -11,7 +11,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, GLib, Gtk, Pango
 
 from watchface.packer import validate_package
 from watchgui.client import (
@@ -101,11 +101,15 @@ class ToolsView(Gtk.ScrolledWindow):
         group.set_description("Manage the background BLE &amp; Pomodoro user daemon")
 
         self._service_row = Adw.ActionRow()
+        self._service_row.set_use_markup(False)
         self._service_row.set_title("watchd.service")
         self._service_row.set_subtitle("User systemd unit state")
+        self._service_row.set_subtitle_lines(2)
 
         self._service_pill = Gtk.Label(label="Checking…")
         self._service_pill.set_valign(Gtk.Align.CENTER)
+        self._service_pill.set_ellipsize(Pango.EllipsizeMode.END)
+        self._service_pill.set_max_width_chars(16)
         self._service_pill.add_css_class("status-pill-off")
         self._service_row.add_suffix(self._service_pill)
 
@@ -116,7 +120,8 @@ class ToolsView(Gtk.ScrolledWindow):
         refresh_btn.connect("clicked", lambda _b: self.refresh_service_state())
         self._service_row.add_suffix(refresh_btn)
 
-        self._restart_btn = Gtk.Button(label="Restart watchd")
+        self._restart_btn = Gtk.Button(label="Restart")
+        self._restart_btn.set_tooltip_text("Restart watchd.service user unit")
         self._restart_btn.set_valign(Gtk.Align.CENTER)
         self._restart_btn.connect("clicked", self._on_restart_service_clicked)
         self._service_row.add_suffix(self._restart_btn)
@@ -135,8 +140,10 @@ class ToolsView(Gtk.ScrolledWindow):
         self._probe_row.set_subtitle(
             f"Generate {PROBE_OUTPUT_PATH} to probe WearPro widget IDs safely"
         )
+        self._probe_row.set_subtitle_lines(2)
 
-        self._probe_btn = Gtk.Button(label="Build Widget Probe (0x2799)")
+        self._probe_btn = Gtk.Button(label="Build Probe (0x2799)")
+        self._probe_btn.set_tooltip_text("Build Widget Probe (0x2799) diagnostic package")
         self._probe_btn.set_valign(Gtk.Align.CENTER)
         self._probe_btn.connect("clicked", self._on_build_probe_clicked)
         self._probe_row.add_suffix(self._probe_btn)
@@ -167,10 +174,12 @@ class ToolsView(Gtk.ScrolledWindow):
         row = Adw.ActionRow()
         row.set_use_markup(False)
         row.set_title(title or "(No title)")
+        row.set_title_lines(2)
         subtitle_parts = [timestamp, f"0x{app_type:02X}"]
         if message:
             subtitle_parts.append(message)
         row.set_subtitle(" · ".join(subtitle_parts))
+        row.set_subtitle_lines(2)
 
         resend_btn = Gtk.Button(label="Resend")
         resend_btn.set_valign(Gtk.Align.CENTER)
@@ -235,14 +244,34 @@ class ToolsView(Gtk.ScrolledWindow):
         if self._destroyed:
             return False
         clean = (state or "unknown").strip()
-        self._service_pill.set_label(clean)
+        lower = clean.lower()
+        known_short = {
+            "active",
+            "inactive",
+            "failed",
+            "activating",
+            "reloading",
+            "deactivating",
+            "restarting",
+            "unknown",
+            "checking…",
+        }
+        if lower in known_short or (len(clean) <= 16 and " " not in clean):
+            pill_label = clean
+            self._service_pill.set_tooltip_text(None)
+            self._service_row.set_subtitle("User systemd unit state")
+        else:
+            pill_label = "unavailable"
+            self._service_pill.set_tooltip_text(clean)
+            self._service_row.set_subtitle(clean)
+
+        self._service_pill.set_label(pill_label)
         for cls in _SERVICE_PILL_CLASSES:
             self._service_pill.remove_css_class(cls)
 
-        lower = clean.lower()
         if lower == "active":
             self._service_pill.add_css_class("status-pill-ok")
-        elif lower in {"activating", "reloading", "deactivating"}:
+        elif lower in {"activating", "reloading", "deactivating", "restarting"}:
             self._service_pill.add_css_class("status-pill-warn")
         else:
             self._service_pill.add_css_class("status-pill-off")

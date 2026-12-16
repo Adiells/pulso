@@ -11,7 +11,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, GLib, Gtk, Pango
 
 from watchctl.config import (
     DEFAULT_POMODORO_BREAK_MIN,
@@ -288,6 +288,8 @@ class DashboardView(Gtk.ScrolledWindow):
         header.append(title)
         self._status_pill = Gtk.Label(label="Offline")
         self._status_pill.set_valign(Gtk.Align.CENTER)
+        self._status_pill.set_ellipsize(Pango.EllipsizeMode.END)
+        self._status_pill.set_max_width_chars(16)
         self._status_pill.add_css_class("status-pill-off")
         header.append(self._status_pill)
         card.append(header)
@@ -295,13 +297,19 @@ class DashboardView(Gtk.ScrolledWindow):
         self._battery_ring = RingGauge(size=168, line_width=12.0)
         self._battery_percent = Gtk.Label(label="—")
         self._battery_percent.add_css_class("ring-percent")
+        self._battery_percent.set_ellipsize(Pango.EllipsizeMode.END)
+        self._battery_percent.set_max_width_chars(6)
         self._battery_caption = Gtk.Label(label="WearPro c63C2")
         self._battery_caption.add_css_class("ring-caption")
+        self._battery_caption.set_ellipsize(Pango.EllipsizeMode.END)
+        self._battery_caption.set_max_width_chars(16)
+        self._battery_caption.set_justify(Gtk.Justification.CENTER)
         card.append(_ring_with_labels(self._battery_ring, self._battery_percent, self._battery_caption))
 
         self._conn_label = Gtk.Label(label="Waiting for watchd status…")
         self._conn_label.add_css_class("dim-label")
         self._conn_label.set_wrap(True)
+        self._conn_label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         self._conn_label.set_justify(Gtk.Justification.CENTER)
         self._conn_label.set_max_width_chars(34)
         card.append(self._conn_label)
@@ -319,6 +327,8 @@ class DashboardView(Gtk.ScrolledWindow):
         header.append(title)
         self._pomo_badge = Gtk.Label(label="Idle")
         self._pomo_badge.set_valign(Gtk.Align.CENTER)
+        self._pomo_badge.set_ellipsize(Pango.EllipsizeMode.END)
+        self._pomo_badge.set_max_width_chars(16)
         self._pomo_badge.add_css_class("status-pill-off")
         header.append(self._pomo_badge)
         card.append(header)
@@ -326,21 +336,34 @@ class DashboardView(Gtk.ScrolledWindow):
         self._pomo_ring = RingGauge(size=168, line_width=12.0)
         self._pomo_countdown = Gtk.Label(label="--:--")
         self._pomo_countdown.add_css_class("ring-percent")
+        self._pomo_countdown.set_ellipsize(Pango.EllipsizeMode.END)
+        self._pomo_countdown.set_max_width_chars(7)
         self._pomo_subtitle = Gtk.Label(label="Ready to focus")
         self._pomo_subtitle.add_css_class("ring-caption")
+        self._pomo_subtitle.set_ellipsize(Pango.EllipsizeMode.END)
+        self._pomo_subtitle.set_max_width_chars(16)
+        self._pomo_subtitle.set_justify(Gtk.Justification.CENTER)
         card.append(_ring_with_labels(self._pomo_ring, self._pomo_countdown, self._pomo_subtitle))
 
-        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        btn_row.set_halign(Gtk.Align.CENTER)
+        btn_row = Gtk.FlowBox()
+        btn_row.set_selection_mode(Gtk.SelectionMode.NONE)
+        btn_row.set_min_children_per_line(2)
+        btn_row.set_max_children_per_line(4)
+        btn_row.set_homogeneous(True)
+        btn_row.set_column_spacing(8)
+        btn_row.set_row_spacing(8)
+        btn_row.set_activate_on_single_click(False)
 
         self._pomo_start_btn = Gtk.Button(label="Start")
         self._pomo_start_btn.add_css_class("suggested-action")
         self._pomo_start_btn.add_css_class("pill")
+        self._pomo_start_btn.add_css_class("pomo-btn")
         self._pomo_start_btn.connect("clicked", self._on_pomodoro_start)
         btn_row.append(self._pomo_start_btn)
 
         self._pomo_pause_btn = Gtk.Button(label="Pause")
         self._pomo_pause_btn.add_css_class("pill")
+        self._pomo_pause_btn.add_css_class("pomo-btn")
         self._pomo_pause_btn.set_tooltip_text(
             "Client-side pause: stops the watchd timer and re-arms the remaining time on resume"
         )
@@ -349,6 +372,7 @@ class DashboardView(Gtk.ScrolledWindow):
 
         self._pomo_skip_btn = Gtk.Button(label="Skip")
         self._pomo_skip_btn.add_css_class("pill")
+        self._pomo_skip_btn.add_css_class("pomo-btn")
         self._pomo_skip_btn.set_tooltip_text("Skip the current phase and start the next focus cycle")
         self._pomo_skip_btn.connect("clicked", self._on_pomodoro_skip)
         btn_row.append(self._pomo_skip_btn)
@@ -356,8 +380,14 @@ class DashboardView(Gtk.ScrolledWindow):
         self._pomo_reset_btn = Gtk.Button(label="Reset")
         self._pomo_reset_btn.add_css_class("destructive-action")
         self._pomo_reset_btn.add_css_class("pill")
+        self._pomo_reset_btn.add_css_class("pomo-btn")
         self._pomo_reset_btn.connect("clicked", self._on_pomodoro_reset)
         btn_row.append(self._pomo_reset_btn)
+
+        child = btn_row.get_first_child()
+        while child is not None:
+            child.set_focusable(False)
+            child = child.get_next_sibling()
         card.append(btn_row)
         return card
 
@@ -365,9 +395,15 @@ class DashboardView(Gtk.ScrolledWindow):
         group = Adw.PreferencesGroup()
         group.set_title("Quick Actions")
 
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        bar = Gtk.FlowBox()
+        bar.set_selection_mode(Gtk.SelectionMode.NONE)
+        bar.set_min_children_per_line(2)
+        bar.set_max_children_per_line(4)
         bar.set_homogeneous(True)
+        bar.set_column_spacing(8)
+        bar.set_row_spacing(8)
         bar.set_margin_top(4)
+        bar.set_activate_on_single_click(False)
 
         self._sync_time_btn = Gtk.Button(label="Sync Time")
         self._sync_time_btn.set_tooltip_text("Synchronize watch clock and timezone")
@@ -389,6 +425,11 @@ class DashboardView(Gtk.ScrolledWindow):
         self._refresh_btn.connect("clicked", self._on_refresh_clicked)
         bar.append(self._refresh_btn)
 
+        child = bar.get_first_child()
+        while child is not None:
+            child.set_focusable(False)
+            child = child.get_next_sibling()
+
         group.add(bar)
         return group
 
@@ -397,6 +438,7 @@ class DashboardView(Gtk.ScrolledWindow):
         group.set_title("Telemetry")
 
         self._conn_row = Adw.ActionRow()
+        self._conn_row.set_use_markup(False)
         self._conn_row.set_title("Connection")
         self._conn_row.set_subtitle("Waiting for watchd status…")
         group.add(self._conn_row)
@@ -462,20 +504,26 @@ class DashboardView(Gtk.ScrolledWindow):
         # Preset chips
         chips_box = Gtk.FlowBox()
         chips_box.set_selection_mode(Gtk.SelectionMode.NONE)
-        chips_box.set_min_children_per_line(2)
+        chips_box.set_min_children_per_line(1)
         chips_box.set_max_children_per_line(6)
         chips_box.set_homogeneous(False)
         chips_box.set_column_spacing(8)
         chips_box.set_row_spacing(8)
         chips_box.set_margin_bottom(8)
         chips_box.set_halign(Gtk.Align.START)
+        chips_box.set_activate_on_single_click(False)
         for label, title, message in NOTIFICATION_CHIPS:
             chip = Gtk.Button(label=label)
+            chip.set_halign(Gtk.Align.START)
             chip.add_css_class("chip")
             chip.add_css_class("pill")
             chip.set_tooltip_text(f"{title}: {message}")
             chip.connect("clicked", self._on_chip_clicked, title, message)
             chips_box.append(chip)
+        child = chips_box.get_first_child()
+        while child is not None:
+            child.set_focusable(False)
+            child = child.get_next_sibling()
         group.add(chips_box)
 
         self._chip_instant_row = Adw.SwitchRow()
