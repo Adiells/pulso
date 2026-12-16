@@ -22,7 +22,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk, Pango
+from gi.repository import Adw, GLib, Gtk
 
 from watchgui.ai_designer import (
     AVAILABLE_BLUEPRINT_MODELS,
@@ -124,12 +124,15 @@ class PreferencesDialog(_PrefsBase):  # type: ignore[misc, valid-type]
         self._status_row.set_title("Status")
         self._status_row.set_subtitle("Checking…")
         self._status_row.set_subtitle_lines(2)
+        self._status_pill_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self._status_pill_box.set_halign(Gtk.Align.END)
+        self._status_pill_box.set_valign(Gtk.Align.CENTER)
+        self._status_pill_box.add_css_class("status-pill-off")
         self._status_pill = Gtk.Label(label="…")
+        self._status_pill.set_halign(Gtk.Align.CENTER)
         self._status_pill.set_valign(Gtk.Align.CENTER)
-        self._status_pill.set_ellipsize(Pango.EllipsizeMode.END)
-        self._status_pill.set_max_width_chars(14)
-        self._status_pill.add_css_class("status-pill-off")
-        self._status_row.add_suffix(self._status_pill)
+        self._status_pill_box.append(self._status_pill)
+        self._status_row.add_suffix(self._status_pill_box)
         group.add(self._status_row)
 
         self._backend_row = Adw.ActionRow()
@@ -228,8 +231,8 @@ class PreferencesDialog(_PrefsBase):  # type: ignore[misc, valid-type]
     def _set_status(self, label: str, subtitle: str, css: str) -> None:
         self._status_pill.set_label(label)
         for cls in ("status-pill-ok", "status-pill-warn", "status-pill-off"):
-            self._status_pill.remove_css_class(cls)
-        self._status_pill.add_css_class(css)
+            self._status_pill_box.remove_css_class(cls)
+        self._status_pill_box.add_css_class(css)
         self._status_row.set_subtitle(subtitle)
         self._status_row.set_tooltip_text(subtitle)
 

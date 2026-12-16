@@ -11,7 +11,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk, Pango
+from gi.repository import Adw, GLib, Gtk
 
 from watchface.packer import validate_package
 from watchgui.client import (
@@ -106,12 +106,15 @@ class ToolsView(Gtk.ScrolledWindow):
         self._service_row.set_subtitle("User systemd unit state")
         self._service_row.set_subtitle_lines(2)
 
+        self._service_pill_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self._service_pill_box.set_halign(Gtk.Align.END)
+        self._service_pill_box.set_valign(Gtk.Align.CENTER)
+        self._service_pill_box.add_css_class("status-pill-off")
         self._service_pill = Gtk.Label(label="Checking…")
+        self._service_pill.set_halign(Gtk.Align.CENTER)
         self._service_pill.set_valign(Gtk.Align.CENTER)
-        self._service_pill.set_ellipsize(Pango.EllipsizeMode.END)
-        self._service_pill.set_max_width_chars(16)
-        self._service_pill.add_css_class("status-pill-off")
-        self._service_row.add_suffix(self._service_pill)
+        self._service_pill_box.append(self._service_pill)
+        self._service_row.add_suffix(self._service_pill_box)
 
         refresh_btn = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
         refresh_btn.set_valign(Gtk.Align.CENTER)
@@ -258,23 +261,23 @@ class ToolsView(Gtk.ScrolledWindow):
         }
         if lower in known_short or (len(clean) <= 16 and " " not in clean):
             pill_label = clean
-            self._service_pill.set_tooltip_text(None)
+            self._service_pill_box.set_tooltip_text(None)
             self._service_row.set_subtitle("User systemd unit state")
         else:
             pill_label = "unavailable"
-            self._service_pill.set_tooltip_text(clean)
+            self._service_pill_box.set_tooltip_text(clean)
             self._service_row.set_subtitle(clean)
 
         self._service_pill.set_label(pill_label)
         for cls in _SERVICE_PILL_CLASSES:
-            self._service_pill.remove_css_class(cls)
+            self._service_pill_box.remove_css_class(cls)
 
         if lower == "active":
-            self._service_pill.add_css_class("status-pill-ok")
+            self._service_pill_box.add_css_class("status-pill-ok")
         elif lower in {"activating", "reloading", "deactivating", "restarting"}:
-            self._service_pill.add_css_class("status-pill-warn")
+            self._service_pill_box.add_css_class("status-pill-warn")
         else:
-            self._service_pill.add_css_class("status-pill-off")
+            self._service_pill_box.add_css_class("status-pill-off")
         return False
 
     def _on_restart_service_clicked(self, _btn: Gtk.Button) -> None:

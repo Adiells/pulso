@@ -874,23 +874,30 @@ class StudioView(Gtk.ScrolledWindow):
         watch.append(side)
         col.append(watch)
 
+        self._audit_badge_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self._audit_badge_box.set_halign(Gtk.Align.CENTER)
+        self._audit_badge_box.set_valign(Gtk.Align.CENTER)
+        self._audit_badge_box.add_css_class("audit-badge-ok")
         self._audit_badge = Gtk.Label(label="Compiling 0x2799…")
         self._audit_badge.set_halign(Gtk.Align.CENTER)
+        self._audit_badge.set_valign(Gtk.Align.CENTER)
         self._audit_badge.set_wrap(True)
         self._audit_badge.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         self._audit_badge.set_justify(Gtk.Justification.CENTER)
-        self._audit_badge.set_max_width_chars(32)
-        self._audit_badge.add_css_class("audit-badge-ok")
-        col.append(self._audit_badge)
+        self._audit_badge.set_max_width_chars(38)
+        self._audit_badge_box.append(self._audit_badge)
+        col.append(self._audit_badge_box)
 
+        self._stage_validation_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._stage_validation_box.add_css_class("validation-warning")
+        self._stage_validation_box.set_visible(False)
         self._stage_validation = Gtk.Label(label="")
         self._stage_validation.set_wrap(True)
         self._stage_validation.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         self._stage_validation.set_max_width_chars(34)
         self._stage_validation.set_xalign(0.0)
-        self._stage_validation.add_css_class("validation-warning")
-        self._stage_validation.set_visible(False)
-        col.append(self._stage_validation)
+        self._stage_validation_box.append(self._stage_validation)
+        col.append(self._stage_validation_box)
 
         caption = Gtk.Label(label="240×284 AMOLED · Slot 0x2799 · RTL8762D")
         caption.set_halign(Gtk.Align.CENTER)
@@ -1287,13 +1294,15 @@ class StudioView(Gtk.ScrolledWindow):
         # Validation
         self._validation_group = Adw.PreferencesGroup()
         self._validation_group.set_title("Validation")
+        self._validation_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._validation_box.add_css_class("validation-warning")
         self._validation_label = Gtk.Label(label="")
         self._validation_label.set_wrap(True)
         self._validation_label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         self._validation_label.set_max_width_chars(52)
         self._validation_label.set_xalign(0.0)
-        self._validation_label.add_css_class("validation-warning")
-        self._validation_group.add(self._validation_label)
+        self._validation_box.append(self._validation_label)
+        self._validation_group.add(self._validation_box)
         self._validation_group.set_visible(False)
         page.append(self._validation_group)
 
@@ -2255,19 +2264,19 @@ class StudioView(Gtk.ScrolledWindow):
             self._validation_label.set_label(text)
             self._validation_group.set_visible(True)
             self._stage_validation.set_label("\n".join(f"• {e}" for e in errors[:3]))
-            self._stage_validation.set_visible(True)
+            self._stage_validation_box.set_visible(True)
         else:
             self._validation_label.set_label("")
             self._validation_group.set_visible(False)
             self._stage_validation.set_label("")
-            self._stage_validation.set_visible(False)
+            self._stage_validation_box.set_visible(False)
         self._update_action_sensitivity()
 
     def _set_badge(self, text: str, css: str) -> None:
         self._audit_badge.set_label(text)
         for cls in ("audit-badge-ok", "audit-badge-bad", "audit-badge-busy"):
-            self._audit_badge.remove_css_class(cls)
-        self._audit_badge.add_css_class(css)
+            self._audit_badge_box.remove_css_class(cls)
+        self._audit_badge_box.add_css_class(css)
 
     def _schedule_build(self, *, immediate: bool = False) -> None:
         if self._destroyed:
@@ -2327,7 +2336,7 @@ class StudioView(Gtk.ScrolledWindow):
         audit = build.audit
         ok = bool(audit.valid) and not audit.warnings
         self._set_badge(build.summary_line, "audit-badge-ok" if ok else "audit-badge-bad")
-        self._audit_badge.set_tooltip_text(
+        self._audit_badge_box.set_tooltip_text(
             f"ic_type=0x{audit.ic_type:02X} · image_id=0x{audit.image_id:04X} · "
             f"elements={audit.element_count} · auth_hash={audit.auth_hash_hex[:16]}…"
         )

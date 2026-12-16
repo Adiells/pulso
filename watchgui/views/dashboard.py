@@ -286,12 +286,15 @@ class DashboardView(Gtk.ScrolledWindow):
         title.set_halign(Gtk.Align.START)
         title.set_hexpand(True)
         header.append(title)
+        self._status_pill_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self._status_pill_box.set_halign(Gtk.Align.END)
+        self._status_pill_box.set_valign(Gtk.Align.CENTER)
+        self._status_pill_box.add_css_class("status-pill-off")
         self._status_pill = Gtk.Label(label="Offline")
+        self._status_pill.set_halign(Gtk.Align.CENTER)
         self._status_pill.set_valign(Gtk.Align.CENTER)
-        self._status_pill.set_ellipsize(Pango.EllipsizeMode.END)
-        self._status_pill.set_max_width_chars(16)
-        self._status_pill.add_css_class("status-pill-off")
-        header.append(self._status_pill)
+        self._status_pill_box.append(self._status_pill)
+        header.append(self._status_pill_box)
         card.append(header)
 
         self._battery_ring = RingGauge(size=168, line_width=12.0)
@@ -325,12 +328,15 @@ class DashboardView(Gtk.ScrolledWindow):
         title.set_halign(Gtk.Align.START)
         title.set_hexpand(True)
         header.append(title)
+        self._pomo_badge_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self._pomo_badge_box.set_halign(Gtk.Align.END)
+        self._pomo_badge_box.set_valign(Gtk.Align.CENTER)
+        self._pomo_badge_box.add_css_class("status-pill-off")
         self._pomo_badge = Gtk.Label(label="Idle")
+        self._pomo_badge.set_halign(Gtk.Align.CENTER)
         self._pomo_badge.set_valign(Gtk.Align.CENTER)
-        self._pomo_badge.set_ellipsize(Pango.EllipsizeMode.END)
-        self._pomo_badge.set_max_width_chars(16)
-        self._pomo_badge.add_css_class("status-pill-off")
-        header.append(self._pomo_badge)
+        self._pomo_badge_box.append(self._pomo_badge)
+        header.append(self._pomo_badge_box)
         card.append(header)
 
         self._pomo_ring = RingGauge(size=168, line_width=12.0)
@@ -641,16 +647,16 @@ class DashboardView(Gtk.ScrolledWindow):
     def _set_status_pill(self, label: str, css_class: str) -> None:
         self._status_pill.set_label(label)
         for cls in _STATUS_PILL_CLASSES:
-            self._status_pill.remove_css_class(cls)
-        self._status_pill.add_css_class(css_class)
+            self._status_pill_box.remove_css_class(cls)
+        self._status_pill_box.add_css_class(css_class)
 
     # -- Pomodoro ring -------------------------------------------------------
 
     def _set_pomo_badge(self, label: str, css_class: str) -> None:
         self._pomo_badge.set_label(label)
         for cls in _STATUS_PILL_CLASSES:
-            self._pomo_badge.remove_css_class(cls)
-        self._pomo_badge.add_css_class(css_class)
+            self._pomo_badge_box.remove_css_class(cls)
+        self._pomo_badge_box.add_css_class(css_class)
 
     def _update_pomodoro_ui(self, pomo: dict[str, Any]) -> None:
         """Sync the ring/controls from a ``watchd`` pomodoro snapshot."""
