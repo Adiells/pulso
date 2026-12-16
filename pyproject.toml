@@ -18,6 +18,8 @@ dependencies = [
 dev = ["pytest>=7"]
 
 [project.scripts]
+pulso = "watchgui.app:main"
+pulso-tray = "watchgui.tray:main"
 watchctl = "watchctl.cli:main"
 watchd = "watchctl.daemon:main"
 watchgui = "watchgui.app:main"
